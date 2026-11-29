@@ -1,4 +1,4 @@
-# Vektkove 1.5.0 Manual
+# Vektkove 1.6.0 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -106,20 +106,20 @@ out $lowest_health
 save "slot-1.json"
 ```
 
-`save path` writes every current variable—including tracker values—to a versioned JSON file. `load path` validates and replaces all current variables with the file's contents; it does not merge them. Paths are relative to the process working directory. Save files are limited to 1 MiB and 4,096 variables. Save/load is plain JSON, not encryption; use the separate authenticated `encrypt-game` archive command when you need encryption at rest. See `examples/game_state.vk`.
+`save path` writes every current variable—including tracker values—to a versioned JSON file. `load path` validates and replaces all current variables with the file's contents; it does not merge them. Paths are relative to the process working directory. Save/load has no fixed Vektkove variable or file-size ceiling; available disk and memory remain the practical limits. Save/load is plain JSON, not encryption; use the separate authenticated `encrypt-game` archive command when you need encryption at rest. See `examples/game_state.vk`.
 
 ### AI Instructions
 
 | Instruction | Operands | Behavior |
 | --- | --- | --- |
 | `ai_config` | backend model | Select `ollama` or `openai` and the model name. Aliases: `ai_configure`, `ai_setup`. |
-| `train` | source value | Add reference text or compiler-checked code examples. Aliases: `ai_train`, `ai_learn`, `ai_remember`. |
+| `train` | source value | Add reference text or compiler-checked code examples. Weight modes: `weights`, `adapter`, `train_weights`, `ai_train_weights`, `ai_weights`, `ai_adapter`. Aliases: `ai_train`, `ai_learn`, `ai_remember`. |
 | `ai_ask` | name question | Ask the configured model and store its answer in a text variable. Aliases: `ask_ai`, `ai_query`. |
 | `ai_clear` | none | Clear the current program's reference data. Aliases: `clear_knowledge`, `ai_forget`. |
 
 ### AI Questions and Knowledge
 
-`train` gathers reference data for later questions. It does not train, fine-tune, or change model weights. Knowledge belongs to the current program run and is cleared when that run ends; use `ai_clear` to clear it earlier.
+`train` gathers reference data for later questions. In 1.6.0, `train "weights" path`, `train "adapter" path`, and the browser `/createai` workflow update local device keyword weights or store a named local code profile. These features do not upload or alter hosted neural model weights. It does not train, fine-tune, or change model weights. Knowledge belongs to the current program run and is cleared when that run ends; use `ai_clear` to clear it earlier.
 
 ```text
 ai_config "ollama" "llama3.2"
@@ -141,7 +141,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge is limited to 256 KiB per program, responses to 1 MiB, questions to 32,768 bytes, and answers to 65,536 bytes. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.6.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -335,7 +335,7 @@ The software pipeline transforms and perspective-projects triangles, rasterizes 
 
 The available meshes are box, sphere, cylinder, cone, torus, and plane. Give each a position, positive dimensions/radii, and a quoted `#RRGGBB` material color. Coordinates range from -10,000 through 10,000. A `ui_id` immediately after a mesh assigns its unique ID; `ui_spin3d` uses that ID and a rotation period from 0.1 through 3,600 seconds.
 
-**Import 3D Model** in UI Maker loads local model geometry through macOS Model I/O. OBJ and STL imports are tested; the formats available can vary by macOS version. Models are limited to 32 MiB per source file and 100,000 triangles, centered and scaled to fit two world units before the selected scale is applied. Imported meshes use the chosen solid color; textures, materials, animation, and skeletons are not rendered. The generated `ui_mesh3d` instruction retains the original file path, so that file must remain available when the program is run. Relative paths in authored source are resolved against the source file's directory.
+**Import 3D Model** in UI Maker loads local model geometry through macOS Model I/O. OBJ and STL imports are tested; the formats available can vary by macOS version. Model source files have no fixed Vektkove triangle or file-size ceiling. Imported meshes are centered and scaled to fit two world units before the selected scale is applied. Imported meshes use the chosen solid color; textures, materials, animation, and skeletons are not rendered. The generated `ui_mesh3d` instruction retains the original file path, so that file must remain available when the program is run. Relative paths in authored source are resolved against the source file's directory.
 
 FBX, glTF/GLB, STEP, YDR, DFF, TXD, and YTD are not supported on the tested macOS installation. TXD and YTD are texture archives rather than standalone geometry. To use an unsupported model, convert its geometry to OBJ or STL in a compatible external tool first. Check local importer availability with `Vektkove.app/Contents/MacOS/Vektkove --model-formats`.
 
@@ -409,7 +409,7 @@ The `vkport` portable runner supports a separate, reduced language implementatio
 
 ## Limits and Errors
 
-The interpreter stops after 100,000 executed instructions and limits output to 100,000 characters. There is no fixed UI element or metadata count, but available memory and the instruction budget still limit practical scene sizes. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, invalid UI values, and exceeded limits.
+The 1.6.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

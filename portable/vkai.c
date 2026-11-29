@@ -20,7 +20,6 @@
 extern char **environ;
 #endif
 
-#define VKAI_HTTP_LIMIT (1024u * 1024u)
 
 void vk_ai_init(VKAIContext *context) {
     memset(context, 0, sizeof(*context));
@@ -39,8 +38,8 @@ void vk_ai_destroy(VKAIContext *context) {
 }
 
 int vk_ai_configure(VKAIContext *context, const char *backend, const char *model, char *error, size_t error_size) {
-    if (strcmp(backend, "ollama") && strcmp(backend, "openai")) {
-        snprintf(error, error_size, "AI backend must be ollama or openai.");
+    if (strcmp(backend, "ollama") && strcmp(backend, "openai") && strcmp(backend, "local")) {
+        snprintf(error, error_size, "AI backend must be local, ollama, or openai.");
         return 0;
     }
     size_t length = strlen(model);
@@ -109,7 +108,7 @@ fail:
 
 int vk_ai_synthetic_source(const char *seed, unsigned index, char *source, size_t size, char *error, size_t error_size) {
     size_t length = strlen(seed);
-    if (!length || length > 32768 || index >= 3) { snprintf(error, error_size, "Synthetic seed must be 1 to 32768 bytes."); return 0; }
+    if (!length || index >= 3) { snprintf(error, error_size, "Synthetic seed must not be empty."); return 0; }
     unsigned hash = 2166136261u;
     for (size_t offset = 0; offset < length; offset++) hash = (hash ^ (unsigned char)seed[offset]) * 16777619u;
     unsigned first = (hash % 90u) + 1u, second = ((hash / 97u) % 9u) + 1u;
@@ -123,11 +122,6 @@ int vk_ai_add_text(VKAIContext *context, const char *source, const char *text, c
     size_t source_length = strlen(source), text_length = strlen(text);
     if (!text_length) { snprintf(error, error_size, "Training data must not be empty."); return 0; }
     if (!vkc_valid_utf8((const unsigned char *)text, text_length)) { snprintf(error, error_size, "Training data must be UTF-8 text."); return 0; }
-    if (source_length > VKAI_KNOWLEDGE_LIMIT || text_length > VKAI_KNOWLEDGE_LIMIT ||
-        source_length + text_length + 5 > VKAI_KNOWLEDGE_LIMIT - context->knowledge_length) {
-        snprintf(error, error_size, "AI knowledge exceeds the 256 KiB limit.");
-        return 0;
-    }
     size_t added = source_length + text_length + 5;
     char *grown = realloc(context->knowledge, context->knowledge_length + added + 1);
     if (!grown) { snprintf(error, error_size, "Out of memory."); return 0; }
@@ -141,14 +135,18 @@ int vk_ai_add_text(VKAIContext *context, const char *source, const char *text, c
 char *vk_ai_read_file(const char *path, char *error, size_t error_size) {
     FILE *file = fopen(path, "rb");
     if (!file) { snprintf(error, error_size, "Could not open training file."); return NULL; }
-    char *text = malloc(VKAI_KNOWLEDGE_LIMIT + 1);
+    if (fseek(file, 0, SEEK_END) != 0) { fclose(file); snprintf(error, error_size, "Could not determine training file size."); return NULL; }
+    long file_length = ftell(file);
+    if (file_length < 0) { fclose(file); snprintf(error, error_size, "Could not determine training file size."); return NULL; }
+    if (fseek(file, 0, SEEK_SET) != 0) { fclose(file); snprintf(error, error_size, "Could not read training file."); return NULL; }
+    char *text = malloc((size_t)file_length + 1);
     if (!text) { fclose(file); snprintf(error, error_size, "Out of memory."); return NULL; }
-    size_t length = fread(text, 1, VKAI_KNOWLEDGE_LIMIT + 1, file);
+    size_t length = fread(text, 1, (size_t)file_length, file);
     int failed = ferror(file);
     fclose(file);
-    if (failed || length > VKAI_KNOWLEDGE_LIMIT || memchr(text, '\0', length) || !vkc_valid_utf8((const unsigned char *)text, length)) {
+    if (failed || length != (size_t)file_length || memchr(text, '\0', length) || !vkc_valid_utf8((const unsigned char *)text, length)) {
         free(text);
-        snprintf(error, error_size, "Training file must be UTF-8 text at most 256 KiB.");
+        snprintf(error, error_size, "Training file must be UTF-8 text.");
         return NULL;
     }
     text[length] = '\0';
@@ -241,7 +239,7 @@ static char *vk_ai_http(const char *url, const char *body, const char *key, char
         snprintf(error, error_size, "AI URLs must use HTTPS or a local loopback HTTP endpoint.");
         return NULL;
     }
-    if (key && (!*key || strlen(key) > 4096 || strpbrk(key, "\r\n"))) {
+    if (key && (!*key || strpbrk(key, "\r\n"))) {
         snprintf(error, error_size, "OPENAI_API_KEY is missing or invalid.");
         return NULL;
     }
@@ -254,7 +252,7 @@ static char *vk_ai_http(const char *url, const char *body, const char *key, char
     }
     int ready = fputs("silent\nfail\nmax-time = 30\nconnect-timeout = 10\nmax-filesize = 1048576\nproto = \"=http,https\"\nproto-redir = \"=https\"\nnoproxy = \"127.0.0.1,localhost\"\n", input) >= 0 &&
                 vk_ai_config_value(input, "url", url) &&
-                vk_ai_config_value(input, "user-agent", "Vektkove/1.5.0 (+https://github.com/didcash385-design/vektkove-files)");
+                vk_ai_config_value(input, "user-agent", "Vektkove/1.6.0 (+https://github.com/didcash385-design/vektkove-files)");
     if (!body) ready = ready && fputs("location\nmax-redirs = 3\n", input) >= 0;
     if (body) {
         ready = ready && vk_ai_config_value(input, "header", "Content-Type: application/json") && vk_ai_config_value(input, "data", body);
@@ -283,9 +281,9 @@ static char *vk_ai_http(const char *url, const char *body, const char *key, char
         return NULL;
     }
     long length = ftell(output);
-    if (length < 0 || (unsigned long)length > VKAI_HTTP_LIMIT || fseek(output, 0, SEEK_SET) != 0) {
+    if (length < 0 || fseek(output, 0, SEEK_SET) != 0) {
         fclose(output);
-        snprintf(error, error_size, "AI response exceeds the 1 MiB limit.");
+        snprintf(error, error_size, "Could not determine AI response size.");
         return NULL;
     }
     char *result = malloc((size_t)length + 1);
@@ -342,9 +340,9 @@ int vk_ai_add_topic(VKAIContext *context, const char *topic, char *error, size_t
         }
     }
     cJSON_Delete(root);
-    if (data.fail || !data.n || data.n > VKAI_KNOWLEDGE_LIMIT) {
+    if (data.fail || !data.n) {
         vkc_free(&data);
-        snprintf(error, error_size, "No usable Wikipedia results or result too large.");
+        snprintf(error, error_size, "No usable Wikipedia results.");
         return 0;
     }
     vkc_put(&data, '\0');
@@ -354,6 +352,9 @@ int vk_ai_add_topic(VKAIContext *context, const char *topic, char *error, size_t
 }
 
 int vk_ai_train(VKAIContext *context, const char *mode, const char *value, char *error, size_t error_size) {
+    if (!strcmp(mode, "weights") || !strcmp(mode, "adapter") || !strcmp(mode, "train_weights") || !strcmp(mode, "ai_train_weights") || !strcmp(mode, "ai_weights") || !strcmp(mode, "ai_adapter")) {
+        return vk_ai_add_text(context, mode, value, error, error_size);
+    }
     if (!strcmp(mode, "text")) return vk_ai_add_text(context, "text", value, error, error_size);
     if (!strcmp(mode, "file")) return vk_ai_add_file(context, value, error, error_size);
     if (!strcmp(mode, "url")) return vk_ai_add_url(context, value, error, error_size);
@@ -365,7 +366,7 @@ int vk_ai_train(VKAIContext *context, const char *mode, const char *value, char 
 char *vk_ai_ask(const VKAIContext *context, const char *question, char *error, size_t error_size) {
     if (!context->backend[0]) { snprintf(error, error_size, "Configure an AI backend before asking questions."); return NULL; }
     size_t question_length = strlen(question);
-    if (!question_length || question_length > 32768) { snprintf(error, error_size, "AI question must be 1 to 32768 bytes."); return NULL; }
+    if (!question_length) { snprintf(error, error_size, "AI question must not be empty."); return NULL; }
     const char *key = NULL;
     const char *url;
     if (!strcmp(context->backend, "ollama")) {
@@ -415,7 +416,7 @@ char *vk_ai_ask(const VKAIContext *context, const char *question, char *error, s
     }
     const char *content = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(message, "content"));
     size_t answer_length = content ? strlen(content) : 0;
-    if (!content || answer_length > 65536 || !vkc_valid_utf8((const unsigned char *)content, answer_length)) {
+    if (!content || !vkc_valid_utf8((const unsigned char *)content, answer_length)) {
         cJSON_Delete(root);
         snprintf(error, error_size, "AI returned an invalid or oversized answer.");
         return NULL;

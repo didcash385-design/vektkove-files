@@ -55,8 +55,8 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) engin
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 1.5.0"
-	@test "`./vkport --version`" = "Vektkove 1.5.0"
+	@test "`./vk --version`" = "Vektkove 1.6.0"
+	@test "`./vkport --version`" = "Vektkove 1.6.0"
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vkport run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	./engine_test
@@ -101,5 +101,5 @@ test: all engine_test
 	node portable/archive_test.mjs ./vkport
 	node portable/game_state_test.mjs ./vkport
 	sh portable/net_test.sh ./vkport
-	@test `./vk keywords | wc -l | tr -d ' '` -eq 1514
+	@test `./vk keywords | wc -l | tr -d ' '` -eq 1530
 	@test "`./vkport keyword-count`" = "`./vk keywords | wc -l | tr -d ' '`"

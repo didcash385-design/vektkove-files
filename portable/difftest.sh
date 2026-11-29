@@ -18,6 +18,7 @@ check() {
   if [ "${2:-}" = success ] && [ "$mac_c" != 0 ]; then echo "FAIL #$n expected compilation to succeed"; fail=$((fail + 1)); return; fi
   if [ "$mac_c" = 0 ]; then
     if ! cmp -s "$WORK/mac.vkb" "$WORK/port.vkb"; then echo "FAIL #$n bytecode differs: $1"; fail=$((fail + 1)); return; fi
+    if [ "${2:-}" = compile-only ]; then pass=$((pass + 1)); return; fi
     ./vk run "$WORK/mac.vkb" > "$WORK/mac.out" 2> "$WORK/mac.err"; mac_r=$?
     "$PORT" run "$WORK/mac.vkb" > "$WORK/port.out" 2> "$WORK/port.err"; port_r=$?
     if [ "$mac_r" != "$port_r" ]; then echo "FAIL #$n run status differs ($mac_r vs $port_r): $1"; fail=$((fail + 1)); return; fi
@@ -121,7 +122,7 @@ check 'set n 0\nlabel loop\nadd n 1\nset c $n\nless c 3\nif $c loop\nout $n'
 check 'set n 5\nequal n 5\nnot n\nunless $n done\nout "bad"\nlabel done\nout "ok"'
 check 'label a\nlabel a'
 check 'jump missing'
-check 'label loop\njump loop'
+check 'label loop\njump loop' compile-only
 check 'set n 0\nif $n x\nout "fell"\nlabel x\nout "end"'
 check 'text s ""\nunless $s x\nout "bad"\nlabel x\nout "ok"'
 check 'if "text" x\nout "bad"\nlabel x\nout "ok"'

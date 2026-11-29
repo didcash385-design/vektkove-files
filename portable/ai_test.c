@@ -13,13 +13,14 @@ int main(void) {
     if (!context.knowledge || !strstr(context.knowledge, "The sky is blue.")) return 4;
     if (vk_ai_add_text(&context, "text", "", error, sizeof(error))) return 5;
     if (vk_ai_train(&context, "invalid", "data", error, sizeof(error))) return 15;
-    char *oversized = malloc(VKAI_KNOWLEDGE_LIMIT + 2);
-    if (!oversized) return 17;
-    memset(oversized, 'x', VKAI_KNOWLEDGE_LIMIT + 1);
-    oversized[VKAI_KNOWLEDGE_LIMIT + 1] = '\0';
-    if (vk_ai_train(&context, "text", oversized, error, sizeof(error))) { free(oversized); return 18; }
-    free(oversized);
-    if (!context.knowledge || !strstr(context.knowledge, "The sky is blue.")) return 19;
+    size_t large_length = 300000;
+    char *large_training = malloc(large_length + 1);
+    if (!large_training) return 17;
+    memset(large_training, 'x', large_length);
+    large_training[large_length] = '\0';
+    if (!vk_ai_train(&context, "text", large_training, error, sizeof(error))) { free(large_training); return 18; }
+    free(large_training);
+    if (!context.knowledge || context.knowledge_length < large_length || !strstr(context.knowledge, "The sky is blue.")) return 19;
     vk_ai_clear(&context);
     if (context.knowledge || context.knowledge_length) return 6;
     const char *live_topic = getenv("VEKTKOVE_AI_LIVE_TOPIC");

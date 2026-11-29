@@ -272,7 +272,7 @@ static NSDictionary *commandTable(void) {
             @[@(VKDecode), @2, @"decode decode_text text_decode"],
             @[@(VKCodecList), @0, @"codec_list list_codecs codecs"],
             @[@(VKAIConfigure), @2, @"ai_config ai_configure ai_setup"],
-            @[@(VKTrain), @2, @"train ai_train ai_learn ai_remember"],
+            @[@(VKTrain), @2, @"train ai_train ai_learn ai_remember train_weights ai_train_weights ai_adapter ai_weights"],
             @[@(VKAIClear), @0, @"ai_clear clear_knowledge ai_forget"],
             @[@(VKAIAsk), @2, @"ai_ask ask_ai ai_query"],
             @[@(VKUIKeyMove3D), @5, @"ui_keymove3d keymove3d game_keymove3d"],
@@ -413,8 +413,7 @@ static BOOL VKStringContainsNUL(NSString *value) {
 }
 
 static BOOL VKSaveGameState(NSDictionary *variables, NSString *path, NSString **error) {
-    if (!path.length || path.length > 4096) { if (error) *error = @"save needs a nonempty file path of at most 4096 characters."; return NO; }
-    if (variables.count > 4096) { if (error) *error = @"Game state exceeds the 4096-variable limit."; return NO; }
+    if (!path.length) { if (error) *error = @"save needs a nonempty file path."; return NO; }
     for (NSString *name in variables) {
         id value = variables[name];
         if (!VKValidStateVariableName(name) ||
@@ -429,7 +428,6 @@ static BOOL VKSaveGameState(NSDictionary *variables, NSString *path, NSString **
     NSError *serializationError = nil;
     NSData *data = [NSJSONSerialization dataWithJSONObject:save options:NSJSONWritingSortedKeys error:&serializationError];
     if (!data) { if (error) *error = [NSString stringWithFormat:@"Could not encode game state: %@", serializationError.localizedDescription]; return NO; }
-    if (data.length > 1024 * 1024) { if (error) *error = @"Game save exceeds the 1 MiB limit."; return NO; }
     NSError *writeError = nil;
     if (![data writeToFile:path options:NSDataWritingAtomic error:&writeError]) {
         if (error) *error = [NSString stringWithFormat:@"Could not write game save: %@", writeError.localizedDescription];
@@ -439,18 +437,17 @@ static BOOL VKSaveGameState(NSDictionary *variables, NSString *path, NSString **
 }
 
 static BOOL VKLoadGameState(NSMutableDictionary *variables, NSString *path, NSString **error) {
-    if (!path.length || path.length > 4096) { if (error) *error = @"load needs a nonempty file path of at most 4096 characters."; return NO; }
+    if (!path.length) { if (error) *error = @"load needs a nonempty file path."; return NO; }
     NSError *readError = nil;
     NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:path error:&readError];
     if (!attributes) { if (error) *error = [NSString stringWithFormat:@"Could not read game save: %@", readError.localizedDescription]; return NO; }
-    if ([attributes[NSFileSize] unsignedLongLongValue] > 1024 * 1024) { if (error) *error = @"Game save exceeds the 1 MiB limit."; return NO; }
     NSData *data = [NSData dataWithContentsOfFile:path options:0 error:&readError];
-    if (!data || data.length > 1024 * 1024) { if (error) *error = data ? @"Game save exceeds the 1 MiB limit." : [NSString stringWithFormat:@"Could not read game save: %@", readError.localizedDescription]; return NO; }
+    if (!data) { if (error) *error = [NSString stringWithFormat:@"Could not read game save: %@", readError.localizedDescription]; return NO; }
     NSError *parseError = nil;
     id parsed = [NSJSONSerialization JSONObjectWithData:data options:0 error:&parseError];
     NSDictionary *root = [parsed isKindOfClass:NSDictionary.class] ? parsed : nil;
     NSDictionary *savedVariables = [root[@"variables"] isKindOfClass:NSDictionary.class] ? root[@"variables"] : nil;
-    if (![root[@"format"] isEqual:@"VKGS"] || ![root[@"version"] isEqual:@1] || !savedVariables || savedVariables.count > 4096) {
+    if (![root[@"format"] isEqual:@"VKGS"] || ![root[@"version"] isEqual:@1] || !savedVariables) {
         if (error) *error = [NSString stringWithFormat:@"Invalid Vektkove game save%@.", parseError ? [NSString stringWithFormat:@": %@", parseError.localizedDescription] : @""];
         return NO;
     }
@@ -944,9 +941,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
     NSMutableArray<VKTCPChannel *> *networkClients = [NSMutableArray array];
     BOOL sawScene3D = NO, sawCamera3D = NO, sawScene2D = NO, sawFrame2D = NO, sawGravity2D = NO, sawFrame3D = NO, sawGravity3D = NO;
     NSMutableSet<NSString *> *scene2DIDs = [NSMutableSet set];
-    NSUInteger steps = 0;
     for (NSUInteger index = 0; index < instructions.count; index++) {
-        if (++steps > 100000) { if (error) *error = @"Execution limit exceeded."; return nil; }
         VKOpcode opcode = [instructions[index][0] unsignedCharValue];
         NSArray *operands = instructions[index][1];
         if (opcode == VKImport) {
@@ -1473,7 +1468,6 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             id value = valueOf(operands[0], variables, &runtimeError);
             if (runtimeError) { if (error) *error = runtimeError; return nil; }
             [output appendFormat:@"%@\n", value];
-            if (output.length > 100000) { if (error) *error = @"Output limit exceeded."; return nil; }
             continue;
         }
         if (opcode == VKTerminalKeywords || opcode == VKTerminalEcho || opcode == VKTerminalRun) {
@@ -1498,7 +1492,6 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
                 }
             }
             [output appendFormat:@"%@\n", terminalOutput ?: @""];
-            if (output.length > 100000) { if (error) *error = @"Output limit exceeded."; return nil; }
             continue;
         }
         if (opcode == VKCite) {
@@ -1518,12 +1511,10 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
                 return nil;
             }
             [output appendFormat:@"%@. (%@). %@. %@\n", values[0], values[2], values[1], values[3]];
-            if (output.length > 100000) { if (error) *error = @"Output limit exceeded."; return nil; }
             continue;
         }
         if (opcode == VKCodecList) {
             [output appendFormat:@"%s\n", vkc_format_list()];
-            if (output.length > 100000) { if (error) *error = @"Output limit exceeded."; return nil; }
             continue;
         }
         if (opcode == VKAIClear) {
@@ -1703,8 +1694,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
     }
     NSMutableArray *actions = [NSMutableArray array];
-    for (NSUInteger index = 0, steps = 0; index < callback.count; index++) {
-        if (++steps > 1000) { if (error) *error = @"Frame callback instruction limit exceeded."; return nil; }
+    for (NSUInteger index = 0; index < callback.count; index++) {
         VKOpcode opcode = [callback[index][0] unsignedCharValue];
         NSArray *operands = callback[index][1];
         if (opcode == VKLabel) continue;

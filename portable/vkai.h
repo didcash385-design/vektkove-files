@@ -3,7 +3,6 @@
 
 #include <stddef.h>
 
-#define VKAI_KNOWLEDGE_LIMIT (256u * 1024u)
 
 typedef struct {
     char *knowledge;

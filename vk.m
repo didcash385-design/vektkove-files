@@ -10,11 +10,32 @@ static int fail(NSString *message) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 1.5.0");
+            puts("Vektkove 1.6.0");
             return 0;
         }
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 1.5.0\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk formats\n       vk keywords\n       vk --version\n\nUI instructions are validated but require the macOS app to display.");
+            puts("Vektkove 1.6.0\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            return 0;
+        }
+        if (argc >= 3 && !strcmp(argv[1], "/createai")) {
+            NSString *name = [NSString stringWithUTF8String:argv[2]];
+            NSString *mode = argc >= 4 ? [NSString stringWithUTF8String:argv[3]] : @"trained";
+            NSString *payload = argc >= 5 ? [NSString stringWithUTF8String:argv[4]] : @"";
+            NSCharacterSet *invalidNameCharacters = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"] invertedSet];
+            if (!name.length || name.length > 200 || [name rangeOfCharacterFromSet:invalidNameCharacters].location != NSNotFound ||
+                (! [mode isEqualToString:@"trained"] && ![mode isEqualToString:@"manual"]) || argc > 5) {
+                return fail(@"Usage: vk /createai NAME trained|manual [payload]");
+            }
+            NSString *directory = [NSHomeDirectory() stringByAppendingPathComponent:@".vektkove/local-ai"];
+            NSError *directoryError = nil;
+            if (![[NSFileManager defaultManager] createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:nil error:&directoryError]) return fail(directoryError.localizedDescription);
+            NSMutableDictionary *profile = [@{ @"name": name, @"mode": mode, @"updatedAt": [NSDate date].description } mutableCopy];
+            profile[[mode isEqualToString:@"manual"] ? @"code" : @"training"] = payload;
+            NSData *json = [NSJSONSerialization dataWithJSONObject:profile options:NSJSONWritingPrettyPrinted error:nil];
+            NSString *path = [directory stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"vkai.json"]];
+            if (!json || ![json writeToFile:path atomically:YES]) return fail(@"Could not create local AI profile.");
+            puts("Local AI profile created on this device.");
+            printf("%s\n", path.UTF8String);
             return 0;
         }
         if (argc == 2 && !strcmp(argv[1], "formats")) { puts(vkc_format_list()); return 0; }

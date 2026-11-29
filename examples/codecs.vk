@@ -1,0 +1,9 @@
+text message "Hello, Vektkove!"
+encode message "base64"
+out $message
+decode message "base64"
+out $message
+
+encode message "zstd+base64"
+decode message "base64+zstd"
+out $message

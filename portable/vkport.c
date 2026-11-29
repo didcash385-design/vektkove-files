@@ -19,7 +19,8 @@
 #include "vkcodec.h"
 #include "vkai.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.5.0"
+#include "../third_party/cjson/cJSON.h"
+#define VK_VERSION "1.6.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -136,7 +137,7 @@ static const Definition definitions[] = {
     {"ui_velocity3d velocity3d game_velocity3d", OP_UIVELOCITY3D, 4}, {"ui_mesh3d", OP_UIMESH3D, 6},
     {"encode encode_text text_encode", OP_ENCODE, 2}, {"decode decode_text text_decode", OP_DECODE, 2},
     {"codec_list list_codecs codecs", OP_CODECLIST, 0},
-    {"ai_config ai_configure ai_setup", OP_AICONFIGURE, 2}, {"train ai_train ai_learn ai_remember", OP_TRAIN, 2},
+    {"ai_config ai_configure ai_setup", OP_AICONFIGURE, 2}, {"train ai_train ai_learn ai_remember train_weights ai_train_weights ai_adapter ai_weights", OP_TRAIN, 2},
     {"ai_clear clear_knowledge ai_forget", OP_AICLEAR, 0}, {"ai_ask ask_ai ai_query", OP_AIASK, 2},
     {"ui_keymove3d keymove3d game_keymove3d", OP_UIKEYMOVE3D, 5},
     {"ui_voxel3d", OP_UIVOXEL3D, 4}, {"ui_voxel_controls3d", OP_UIVOXELCONTROLS3D, 2},
@@ -483,8 +484,7 @@ static void variables_clear(Variables *variables) {
 }
 
 static int save_game_state(const Variables *variables, const char *path, char *message, size_t size) {
-    if (!path || !*path || strlen(path) > 4096) { snprintf(message, size, "save needs a nonempty file path of at most 4096 characters."); return 0; }
-    if (variables->count > 4096) { snprintf(message, size, "Game state exceeds the 4096-variable limit."); return 0; }
+    if (!path || !*path) { snprintf(message, size, "save needs a nonempty file path."); return 0; }
     cJSON *root = cJSON_CreateObject();
     cJSON *saved = cJSON_CreateObject();
     if (!root || !saved || !cJSON_AddStringToObject(root, "format", "VKGS") ||
@@ -509,11 +509,6 @@ static int save_game_state(const Variables *variables, const char *path, char *m
     cJSON_Delete(root);
     if (!json) { snprintf(message, size, "Could not encode game state."); return 0; }
     size_t json_length = strlen(json);
-    if (json_length > 1024u * 1024u) {
-        cJSON_free(json);
-        snprintf(message, size, "Game save exceeds the 1 MiB limit.");
-        return 0;
-    }
     size_t path_length = strlen(path);
     char *temporary_path = malloc(path_length + 30);
     unsigned char random_suffix[8];
@@ -548,14 +543,14 @@ static int save_game_state(const Variables *variables, const char *path, char *m
 }
 
 static int load_game_state(Variables *variables, const char *path, char *message, size_t size) {
-    if (!path || !*path || strlen(path) > 4096) { snprintf(message, size, "load needs a nonempty file path of at most 4096 characters."); return 0; }
+    if (!path || !*path) { snprintf(message, size, "load needs a nonempty file path."); return 0; }
     FILE *file = fopen(path, "rb");
     if (!file) { snprintf(message, size, "Could not read game save: %s.", strerror(errno)); return 0; }
     if (fseek(file, 0, SEEK_END) != 0) { fclose(file); snprintf(message, size, "Could not read game save."); return 0; }
     long file_length = ftell(file);
-    if (file_length < 0 || (unsigned long)file_length > 1024u * 1024u) {
+    if (file_length < 0) {
         fclose(file);
-        snprintf(message, size, file_length < 0 ? "Could not read game save." : "Game save exceeds the 1 MiB limit.");
+        snprintf(message, size, "Could not read game save.");
         return 0;
     }
     if (fseek(file, 0, SEEK_SET) != 0) { fclose(file); snprintf(message, size, "Could not read game save."); return 0; }
@@ -581,8 +576,7 @@ static int load_game_state(Variables *variables, const char *path, char *message
     const cJSON *version = root ? cJSON_GetObjectItemCaseSensitive(root, "version") : NULL;
     const cJSON *saved = root ? cJSON_GetObjectItemCaseSensitive(root, "variables") : NULL;
     if (!root || trailing_content || !cJSON_IsObject(root) || !cJSON_IsString(format) || strcmp(format->valuestring, "VKGS") ||
-        !cJSON_IsNumber(version) || version->valuedouble != 1 || !cJSON_IsObject(saved) ||
-        cJSON_GetArraySize(saved) > 4096) {
+        !cJSON_IsNumber(version) || version->valuedouble != 1 || !cJSON_IsObject(saved)) {
         cJSON_Delete(root);
         snprintf(message, size, "Invalid Vektkove game save.");
         return 0;
@@ -868,9 +862,8 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
     Variables variables = {NULL, 0};
     VKAIContext ai_context;
     vk_ai_init(&ai_context);
-    int ok = 0; size_t steps = 0;
+    int ok = 0;
     for (size_t index = 0; index < count; index++) {
-        if (++steps > 100000) { snprintf(message, size, "Execution limit exceeded."); goto done; }
         Instruction *ins = &code[index];
         int op = ins->opcode;
         if (op == OP_IMPORT) {
@@ -1382,7 +1375,6 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             int appended = buffer_append(output, line, strlen(line)) && buffer_append(output, "\n", 1);
             free(line);
             if (!appended) goto done;
-            if (output->size > 100000) { snprintf(message, size, "Output limit exceeded."); goto done; }
             continue;
         }
         if (op == OP_TERMINALKEYWORDS || op == OP_TERMINALECHO || op == OP_TERMINALRUN) {
@@ -1423,7 +1415,6 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             int appended = line && buffer_append(output, line, strlen(line)) && buffer_append(output, "\n", 1);
             free(line);
             if (!appended) goto done;
-            if (output->size > 100000) { snprintf(message, size, "Output limit exceeded."); goto done; }
             continue;
         }
         if (op == OP_CITE) {
@@ -1454,13 +1445,11 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             int appended = line && buffer_append(output, line, strlen(line)) && buffer_append(output, "\n", 1);
             free(line);
             if (!appended) goto done;
-            if (output->size > 100000) { snprintf(message, size, "Output limit exceeded."); goto done; }
             continue;
         }
         if (op == OP_CODECLIST) {
             const char *listing = vkc_format_list();
             if (!buffer_append(output, listing, strlen(listing)) || !buffer_append(output, "\n", 1)) goto done;
-            if (output->size > 100000) { snprintf(message, size, "Output limit exceeded."); goto done; }
             continue;
         }
         if (op == OP_AICLEAR) { vk_ai_clear(&ai_context); continue; }
@@ -2065,8 +2054,53 @@ int main(int argc, char **argv) {
         puts("Vektkove " VK_VERSION);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "/createai")) {
+        const char *name = argv[2];
+        const char *mode = argc >= 4 ? argv[3] : "trained";
+        int valid_name = name[0] != '\0' && strlen(name) <= 200;
+        for (const unsigned char *character = (const unsigned char *)name; *character; character++) {
+            if (!isalnum(*character) && *character != '_' && *character != '-') valid_name = 0;
+        }
+        if (!valid_name || (strcmp(mode, "trained") != 0 && strcmp(mode, "manual") != 0) || argc > 5) {
+            fprintf(stderr, "Usage: /createai name trained|manual [payload]\n");
+            return 1;
+        }
+        cJSON *profile = cJSON_CreateObject();
+        cJSON_AddStringToObject(profile, "name", name);
+        cJSON_AddStringToObject(profile, "mode", mode);
+        cJSON_AddStringToObject(profile, !strcmp(mode, "manual") ? "code" : "training", argc >= 5 ? argv[4] : "");
+        char *json = cJSON_PrintUnformatted(profile);
+        cJSON_Delete(profile);
+        char path[4096];
+        const char *home = getenv("HOME");
+#ifdef _WIN32
+        const char *drive = getenv("USERPROFILE");
+        if (home) snprintf(path, sizeof(path), "%s\\.vektkove\\local-ai", home);
+        else if (drive) snprintf(path, sizeof(path), "%s\\.vektkove\\local-ai", drive);
+        else snprintf(path, sizeof(path), ".vektkove\\local-ai");
+#else
+        snprintf(path, sizeof(path), "%s/.vektkove/local-ai", home ? home : ".");
+#endif
+#ifdef _WIN32
+        _mkdir(path);
+#else
+        mkdir(path, 0700);
+#endif
+#ifdef _WIN32
+        snprintf(path + strlen(path), sizeof(path) - strlen(path), "\\%s.vkai.json", name);
+#else
+        snprintf(path + strlen(path), sizeof(path) - strlen(path), "/%s.vkai.json", name);
+#endif
+        FILE *file = fopen(path, "wb");
+        int ok = json && file && fwrite(json, 1, strlen(json), file) == strlen(json) && fclose(file) == 0;
+        if (!ok && file) fclose(file);
+        cJSON_free(json);
+        if (!ok) { fprintf(stderr, "Could not create local AI profile.\n"); return 1; }
+        printf("Local AI profile created on this device: %s\n", path);
+        return 0;
+    }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nFORMAT is a codec or a chain such as zstd+base64. UI instructions are validated but require the macOS app to display.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\n/createai stores local training text or manual code in ~/.vektkove/local-ai. FORMAT is a codec or a chain such as zstd+base64. UI instructions are validated but require the macOS app to display.");
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "formats")) { puts(vkc_format_list()); return 0; }

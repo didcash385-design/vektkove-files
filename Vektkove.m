@@ -253,8 +253,8 @@ static NSArray<NSValue *> *VKImportMesh(NSURL *url, NSString **error) {
     }
     NSError *fileError = nil;
     NSDictionary *attributes = [NSFileManager.defaultManager attributesOfItemAtPath:url.path error:&fileError];
-    if (!attributes || [attributes[NSFileSize] unsignedLongLongValue] > 32ull * 1024 * 1024) {
-        if (error) *error = attributes ? @"Model files must be no larger than 32 MiB." : fileError.localizedDescription;
+    if (!attributes) {
+        if (error) *error = fileError.localizedDescription ?: @"Could not read model file attributes.";
         return nil;
     }
     NSError *importError = nil;
@@ -267,8 +267,8 @@ static NSArray<NSValue *> *VKImportMesh(NSURL *url, NSString **error) {
         matrix_float4x4 transform = [MDLTransform globalTransformWithObject:mesh atTime:0];
         for (MDLSubmesh *submesh in mesh.submeshes) {
             MDLSubmesh *indexed = [[MDLSubmesh alloc] initWithMDLSubmesh:submesh indexType:MDLIndexBitDepthUInt32 geometryType:MDLGeometryTypeTriangles];
-            if (!indexed || indexed.indexCount % 3 || indexed.indexCount / 3 > 100000 - triangles.count || indexed.indexCount > indexed.indexBuffer.length / sizeof(uint32_t)) {
-                if (error) *error = @"Model must contain at most 100,000 valid triangles.";
+            if (!indexed || indexed.indexCount % 3 || indexed.indexCount > indexed.indexBuffer.length / sizeof(uint32_t)) {
+                if (error) *error = @"Model contains invalid triangle indices.";
                 return nil;
             }
             MDLMeshBufferMap *map = [indexed.indexBuffer map];
@@ -574,12 +574,18 @@ static void VKMiniRasterizeTriangle(device_t *device, NSPoint points[3], double 
         _rendererMode.frame = NSMakeRect(MAX(0, frame.size.width - 154), 6, 148, 24);
         _rendererMode.autoresizingMask = NSViewMinXMargin;
         [self addSubview:_rendererMode];
+        NSButton *zoomOut = [NSButton buttonWithTitle:@"-" target:self action:@selector(zoomOut:)];
+        zoomOut.frame = NSMakeRect(MAX(0, frame.size.width - 188), 6, 28, 24); zoomOut.bezelStyle = NSBezelStyleRounded; zoomOut.toolTip = @"Zoom out"; zoomOut.autoresizingMask = NSViewMinXMargin; [self addSubview:zoomOut];
+        NSButton *zoomIn = [NSButton buttonWithTitle:@"+" target:self action:@selector(zoomIn:)];
+        zoomIn.frame = NSMakeRect(MAX(0, frame.size.width - 216), 6, 28, 24); zoomIn.bezelStyle = NSBezelStyleRounded; zoomIn.toolTip = @"Zoom in"; zoomIn.autoresizingMask = NSViewMinXMargin; [self addSubview:zoomIn];
         [self addPointLight:VKVectorMake(4, 7, 9) intensity:900];
     }
     return self;
 }
 - (BOOL)allowsCameraControl { return YES; }
 - (void)changeRendererMode:(id)sender { (void)sender; self.needsDisplay = YES; }
+- (void)zoomIn:(id)sender { (void)sender; self.cameraDistance = MAX(0.5, self.cameraDistance * 0.85); self.needsDisplay = YES; }
+- (void)zoomOut:(id)sender { (void)sender; self.cameraDistance = MIN(5000, self.cameraDistance * 1.18); self.needsDisplay = YES; }
 - (VKVector3)cameraPosition {
     return VKVectorAdd(self.cameraTarget, VKVectorMake(self.cameraDistance * cos(self.cameraPitch) * sin(self.cameraYaw), self.cameraDistance * sin(self.cameraPitch), self.cameraDistance * cos(self.cameraPitch) * cos(self.cameraYaw)));
 }
@@ -1446,7 +1452,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     [self createMenu];
     if (self.launcherMode) { [self createLauncherWindow]; return; }
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 720) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Vektkove 1.5.0";
+    self.window.title = @"Vektkove 1.6.0";
     self.window.delegate = self;
     self.window.minSize = NSMakeSize(800, 570);
     [self.window center];
@@ -1609,7 +1615,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     NSAttributedString *credits = [[NSAttributedString alloc] initWithString:creditText attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10]}];
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @"Vektkove",
-        NSAboutPanelOptionApplicationVersion: @"1.5.0",
+        NSAboutPanelOptionApplicationVersion: @"1.6.0",
         NSAboutPanelOptionCredits: credits
     }];
 }

@@ -58,6 +58,27 @@ int main(void) {
         NSString *error = nil;
         NSData *code = [VKEngine compile:@"text greeting \"Hello\"\nout $greeting\nset total 2\nadd total 3\nout $total\nhalt\nout \"unreachable\"" error:&error];
         if (!code || ![[VKEngine run:code error:&error] isEqualToString:@"Hello\n5\n"]) { NSLog(@"FAIL: %@", error); return 1; }
+        NSString *savePath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"vektkove-save-%@.json", NSUUID.UUID.UUIDString]];
+        NSString *stateSource = [NSString stringWithFormat:@"track score 10\ntrack_add score 5\ntrack_count events\ntrack_max best 8\ntrack_max best 12\ntrack_min low 90\ntrack_min low 70\ntext player \"Ari\"\nsave \"%@\"\ntrack score 0\ntrack_reset events\nload \"%@\"\nout $score\nout $events\nout $best\nout $low\nout $player", savePath, savePath];
+        NSData *stateCode = [VKEngine compile:stateSource error:&error];
+        NSString *stateOutput = stateCode ? [VKEngine run:stateCode error:&error] : nil;
+        [NSFileManager.defaultManager removeItemAtPath:savePath error:nil];
+        if (![stateOutput isEqualToString:@"15\n1\n12\n70\nAri\n"]) { NSLog(@"Game state save/load failed: %@", error); return 140; }
+        NSMutableDictionary *trackerVariables = [NSMutableDictionary dictionary];
+        NSArray *trackerActions = [VKEngine runFrameCallback:@[@[@(VKTrackCount), @[@"touches"]]] variables:trackerVariables error:&error];
+        if (!trackerActions || [trackerVariables[@"touches"] integerValue] != 1) { NSLog(@"Frame tracker failed: %@", error); return 141; }
+        NSMutableArray *frameUI = [NSMutableArray array];
+        NSData *frameTrackerCode = [VKEngine compile:@"set hits 0\nimport ui\nwindow \"Tracker\" 100 100\nui_scene2d 0 0 100 100\nui_frame2d\ntrack_count hits\nui_end_frame2d" error:&error];
+        if (!frameTrackerCode || ![VKEngine run:frameTrackerCode ui:frameUI error:&error]) { NSLog(@"Frame tracker compile failed: %@", error); return 143; }
+        NSArray *framePayload = frameUI.lastObject[1];
+        if (![VKEngine runFrameCallback:framePayload[1] variables:framePayload[2] error:&error] ||
+            [framePayload[2][@"hits"] integerValue] != 1) { NSLog(@"Frame tracker callback failed: %@", error); return 144; }
+        if ([VKEngine run:[VKEngine compile:@"text score \"bad\"\ntrack_add score 1" error:&error] error:&error] || ![error containsString:@"Numeric game trackers"]) return 142;
+        NSString *invalidSavePath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"vektkove-invalid-save-%@.json", NSUUID.UUID.UUIDString]];
+        [@"{\"format\":\"VKGS\",\"version\":1,\"variables\":{}} trailing" writeToFile:invalidSavePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        NSData *invalidSaveCode = [VKEngine compile:[NSString stringWithFormat:@"load \"%@\"", invalidSavePath] error:&error];
+        if ([VKEngine run:invalidSaveCode error:&error] || ![error containsString:@"Invalid Vektkove game save"]) return 145;
+        [NSFileManager.defaultManager removeItemAtPath:invalidSavePath error:nil];
         if ([VKEngine compile:@"unknown" error:&error] != nil) return 2;
         if ([VKEngine compile:@"window \"Missing import\" 400 300" error:&error] || ![error containsString:@"import ui"]) return 45;
         if ([VKEngine compile:@"window \"Late import\" 400 300\nimport ui" error:&error] || ![error containsString:@"must come before"]) return 46;
@@ -143,7 +164,7 @@ int main(void) {
         ];
         for (NSArray *test in operationCases) if (!expect(test[0], test[1])) return 14;
         if ([VKEngine run:[VKEngine compile:@"set n 1\ndivide n 0" error:&error] error:&error] != nil) return 10;
-        if ([VKEngine run:[VKEngine compile:@"label loop\njump loop" error:&error] error:&error] != nil) return 11;
+        if (![VKEngine compile:@"label loop\njump loop" error:&error]) return 11;
         if ([VKEngine run:[VKEngine compile:@"jump missing" error:&error] error:&error] != nil) return 15;
         if ([VKEngine run:[VKEngine compile:@"set n 1\nsqrt n\nadd n $missing" error:&error] error:&error] != nil) return 16;
         if ([VKEngine run:[VKEngine compile:@"text n \"hello\"\nreplace n \"\" \"x\"" error:&error] error:&error] != nil) return 20;
@@ -182,6 +203,15 @@ int main(void) {
         if ([VKEngine run:[VKEngine compile:@"import ui\nwindow \"3D\" 640 480\nui_scene3d 0 0 500 400\nui_sphere3d 0 0 0 -1 \"#FFFFFF\"" error:&error] ui:[NSMutableArray array] error:&error]) return 50;
         if ([VKEngine run:[VKEngine compile:@"import ui\nwindow \"3D\" 640 480\nui_scene3d 0 0 500 400\nui_camera3d 0 0 0" error:&error] ui:[NSMutableArray array] error:&error]) return 52;
         if ([VKEngine run:[VKEngine compile:@"import ui\nwindow \"3D\" 640 480\nui_scene3d 0 0 500 400\nui_box3d 0 0 0 1 1 1 \"#FFFFFF\"\nui_id \"box\"\nui_spin3d \"missing\" 2" error:&error] ui:[NSMutableArray array] error:&error]) return 51;
+        [ui removeAllObjects];
+        uiCode = [VKEngine compile:@"import ui\nwindow \"Follow\" 200 200\nui_scene3d 0 0 200 200\nui_box3d 0 0 0 1 1 1 \"#FFFFFF\"\nui_id \"follower\"\nui_box3d 4 0 0 1 1 1 \"#FF0000\"\nui_id \"target\"\nui_follow3d \"follower\" \"target\" 2" error:&error];
+        if (!uiCode || ![VKEngine run:uiCode ui:ui error:&error] || ui.count != 7) { NSLog(@"3D follow setup failed: %@", error); return 134; }
+        [ui removeAllObjects];
+        uiCode = [VKEngine compile:@"set value 15\nimport ui\nwindow \"Clamp\" 100 100\nui_scene3d 0 0 100 100\nui_frame3d\nclamp value 0 10\nui_end_frame3d" error:&error];
+        if (!uiCode || ![VKEngine run:uiCode ui:ui error:&error]) return 135;
+        NSArray *clampFrame = ui.lastObject;
+        NSMutableDictionary *clampVariables = clampFrame[1][2];
+        if (![VKEngine runFrameCallback:clampFrame[1][1] variables:clampVariables error:&error] || ![clampVariables[@"value"] isEqual:@10]) return 136;
         [ui removeAllObjects];
         uiCode = [VKEngine compile:@"import ui\nwindow \"Arcade\" 480 300\nui_scene2d 0 0 480 300\nui_circle2d \"player\" 20 30 36 \"#32C8B2\"\nui_rect2d \"orb\" 220 80 28 28 \"#FF7059\"\nui_velocity2d \"orb\" -38 27\nui_keymove2d \"player\" \"a\" -12 0" error:&error];
         if (!uiCode) { NSLog(@"2D game compile failure: %@", error); return 61; }

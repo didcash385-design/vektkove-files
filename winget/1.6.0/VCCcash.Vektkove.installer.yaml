@@ -1,0 +1,17 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.28.0.schema.json
+PackageIdentifier: VCCcash.Vektkove
+PackageVersion: 1.6.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: vk.exe
+    PortableCommandAlias: vk
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/didcash385-design/vektkove-files/releases/download/v1.6.0/vektkove-1.6.0-windows-x64.zip
+    InstallerSha256: 0A2CAADBF714ED168F036468ACA8224810A677C18C37117DFB4D6D93B08F9DCA
+  - Architecture: arm64
+    InstallerUrl: https://github.com/didcash385-design/vektkove-files/releases/download/v1.6.0/vektkove-1.6.0-windows-arm64.zip
+    InstallerSha256: 0C9FDEB5F2C6D28369660DBB80311C35917BA8C7A53E27F559071983C24CEEF9
+ManifestType: installer
+ManifestVersion: 1.28.0
