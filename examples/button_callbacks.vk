@@ -1,0 +1,27 @@
+set clicks 0
+text username "Guest"
+import ui
+window "Button callbacks" 420 220
+ui_input "Your name" 20 20 240 32
+ui_id "name_input"
+ui_bind "name_input" username
+ui_button "Say hello" 20 68 140 36 "Hello!"
+ui_id "say_hello"
+ui_onclick "say_hello" greet
+halt
+
+label greet
+track_count clicks
+unless $username ask_for_name
+text greeting "Hello, "
+concat greeting $username
+out $greeting
+out $event_button_id
+out $event_button_text
+out $clicks
+halt
+
+label ask_for_name
+out "Please enter your name."
+out $clicks
+halt

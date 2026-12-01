@@ -185,6 +185,38 @@ int main(void) {
         uiCode = [VKEngine compile:@"text username \"guest\"\nimport ui\nwindow \"Bound\" 400 300\nui_input \"Name\" 10 10 100 30\nui_id \"name_input\"\nui_label \"Guest\" 10 50 100 30\nui_id \"name_label\"\nui_bind \"name_input\" username\nui_bind \"name_label\" username" error:&error];
         if (![VKEngine run:uiCode ui:ui error:&error] || ui.count != 7 || ![ui[5][1][2] isEqualToString:@"guest"] || ![ui[6][1][2] isEqualToString:@"guest"]) return 44;
         if ([VKEngine diagnose:@"text username \"guest\"\nimport ui\nwindow \"Bound\" 400 300\nui_input \"Name\" 10 10 100 30\nui_id \"name\"\nui_bind \"name\" username"].count != 0) return 47;
+        NSString *callbackSource = @"set clicks 0\ntext username \"guest\"\nimport ui\nwindow \"Callbacks\" 400 300\nui_input \"Name\" 10 10 100 30\nui_id \"name_input\"\nui_bind \"name_input\" username\nui_button \"Submit\" 10 50 100 30 \"Default\"\nui_id \"submit\"\nui_onclick \"submit\" clicked\nhalt\nlabel clicked\ntrack_count clicks\ntext message \"Hello \"\nconcat message $username\nconcat message \" from \"\nconcat message $event_button_text\nout $message\nout $clicks\nhalt";
+        NSMutableArray *callbackUI = [NSMutableArray array];
+        NSMutableDictionary *callbackVariables = [NSMutableDictionary dictionary];
+        NSData *callbackCode = [VKEngine compile:callbackSource error:&error];
+        if (!callbackCode || [VKEngine diagnose:callbackSource].count ||
+            ![VKEngine run:callbackCode ui:callbackUI variables:callbackVariables error:&error]) {
+            NSLog(@"Button callback setup failed: %@; code length: %lu; diagnostics: %@", error, (unsigned long)callbackCode.length, [VKEngine diagnose:callbackSource]);
+            return 149;
+        }
+        if (![callbackUI.lastObject[0] isEqual:@(VKUIOnClick)] ||
+            ![callbackUI.lastObject[1] isEqual:@[@"submit", @"clicked"]]) return 150;
+        callbackVariables[@"username"] = @"Ada";
+        callbackVariables[@"event_button_id"] = @"submit";
+        callbackVariables[@"event_button_text"] = @"Submit";
+        NSString *callbackOutput = [VKEngine runCallback:callbackCode label:@"clicked" variables:callbackVariables error:&error];
+        if (![callbackOutput isEqualToString:@"Hello Ada from Submit\n1\n"] || [callbackVariables[@"clicks"] integerValue] != 1) return 151;
+        callbackOutput = [VKEngine runCallback:callbackCode label:@"clicked" variables:callbackVariables error:&error];
+        if (![callbackOutput isEqualToString:@"Hello Ada from Submit\n2\n"] || [callbackVariables[@"clicks"] integerValue] != 2) return 152;
+        NSData *badButtonCallback = [VKEngine compile:@"import ui\nwindow \"Bad\" 100 100\nui_label \"Not a button\" 0 0 10 10\nui_id \"label\"\nui_onclick \"label\" missing\nlabel missing\nhalt" error:&error];
+        if (!badButtonCallback || [VKEngine run:badButtonCallback ui:[NSMutableArray array] error:&error] ||
+            ![error containsString:@"requires a button id"]) return 153;
+        NSData *missingLabelCallback = [VKEngine compile:@"import ui\nwindow \"Bad\" 100 100\nui_button \"Button\" 0 0 10 10 \"\"\nui_id \"button\"\nui_onclick \"button\" missing\nhalt" error:&error];
+        if (!missingLabelCallback || [VKEngine run:missingLabelCallback ui:[NSMutableArray array] error:&error] ||
+            ![error containsString:@"callback label"]) return 154;
+        NSData *duplicateCallbacks = [VKEngine compile:@"import ui\nwindow \"Bad\" 100 100\nui_button \"Button\" 0 0 10 10 \"\"\nui_id \"button\"\nui_onclick \"button\" first\nui_onclick \"button\" second\nhalt\nlabel first\nhalt\nlabel second\nhalt" error:&error];
+        if (!duplicateCallbacks || [VKEngine run:duplicateCallbacks ui:[NSMutableArray array] error:&error] ||
+            ![error containsString:@"already has a callback"]) return 156;
+        NSData *rollbackCode = [VKEngine compile:@"set value 4\nhalt\nlabel failing\nadd value 1\ndivide value 0\nhalt" error:&error];
+        NSMutableDictionary *rollbackVariables = [NSMutableDictionary dictionary];
+        if (![VKEngine run:rollbackCode ui:[NSMutableArray array] variables:rollbackVariables error:&error] ||
+            [VKEngine runCallback:rollbackCode label:@"failing" variables:rollbackVariables error:&error] ||
+            [rollbackVariables[@"value"] integerValue] != 4) return 155;
         if (!expect(@"terminal_echo \"hello\"", @"hello\n")) return 53;
         if (!expect(@"terminal_run \"help\"", @"Available terminal_run keywords: date, help, pwd. Use terminal_echo to print text.\n")) return 54;
         if (!expect(@"terminal_keywords", @"terminal_run help|date|pwd; terminal_echo value; terminal_keywords\n")) return 55;

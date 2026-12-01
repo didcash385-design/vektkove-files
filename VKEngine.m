@@ -290,7 +290,8 @@ static NSDictionary *commandTable(void) {
             @[@(VKTrackMax), @2, @"track_max game_track_max"],
             @[@(VKTrackReset), @1, @"track_reset game_track_reset"],
             @[@(VKSave), @1, @"save save_game game_save"],
-            @[@(VKLoad), @1, @"load load_game game_load"]
+            @[@(VKLoad), @1, @"load load_game game_load"],
+            @[@(VKUIOnClick), @2, @"ui_onclick on_click button_callback on_button_click"]
         ];
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         for (NSArray *definition in definitions) {
@@ -326,7 +327,7 @@ static BOOL opcodeIs3DGameInstruction(VKOpcode opcode) {
 
 static BOOL opcodeIsUIInstruction(VKOpcode opcode) {
     return (opcode >= VKWindow && opcode <= VKUIInput) ||
-        (opcode >= VKUIColor && opcode <= VKUIAutoTurn) || opcode == VKUIID || opcode == VKUIBind ||
+        (opcode >= VKUIColor && opcode <= VKUIAutoTurn) || opcode == VKUIID || opcode == VKUIBind || opcode == VKUIOnClick ||
         (opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs2DGameInstruction(opcode) || opcodeIs3DGameInstruction(opcode);
 }
 
@@ -500,6 +501,10 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
     return YES;
 }
 
+@interface VKEngine (CallbackExecution)
++ (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables startLabel:(NSString *)startLabel error:(NSString **)error;
+@end
+
 @implementation VKEngine
 + (NSArray<NSString *> *)keywords {
     NSMutableArray *result = [NSMutableArray arrayWithCapacity:self.keywordCount];
@@ -625,7 +630,8 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
             @(VKTrackMax): @"name value - Keep the largest numeric value seen by this tracker.",
             @(VKTrackReset): @"name - Reset a named tracker to zero.",
             @(VKSave): @"path - Save all game variables and trackers as a JSON save file.",
-            @(VKLoad): @"path - Replace game variables and trackers with a validated JSON save file."
+            @(VKLoad): @"path - Replace game variables and trackers with a validated JSON save file.",
+            @(VKUIOnClick): @"button_id label - Run the label when the named button is clicked. The callback can read event_button_id, event_button_text, and ui_bind input variables."
         };
     });
     return descriptions[command[0]];
@@ -645,7 +651,8 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
         case VKUIMove2D: case VKUIForce2D: case VKUISetVelocity2D:
         case VKUIPhysics3D: case VKUIGravity3D: case VKUIFrame3D: case VKUIEndFrame3D:
         case VKUIMove3D: case VKUIForce3D: case VKUISetVelocity3D: case VKUIVelocity3D: case VKUIMesh3D: case VKUIKeyMove3D:
-        case VKUIVoxel3D: case VKUIVoxelControls3D: case VKUIRemove3D: case VKUIFollow3D: case VKUIAnimate3D: return @"UI";
+        case VKUIVoxel3D: case VKUIVoxelControls3D: case VKUIRemove3D: case VKUIFollow3D: case VKUIAnimate3D:
+        case VKUIOnClick: return @"UI";
         case VKIf: case VKUnless: case VKJump: case VKLabel: case VKEqual: case VKNotEqual:
         case VKLess: case VKLessEqual: case VKGreater: case VKGreaterEqual: case VKAnd: case VKOr: case VKNot:
             return @"Logic";
@@ -668,7 +675,7 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
     VKOpcode opcode = [command[0] unsignedCharValue];
     if (opcodeIs2DGameInstruction(opcode)) return 2;
     if ((opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs3DGameInstruction(opcode)) return 3;
-    if (opcode == VKImport || opcode == VKWindow || opcode == VKUIID || opcode == VKUIBind) return -1;
+    if (opcode == VKImport || opcode == VKWindow || opcode == VKUIID || opcode == VKUIBind || opcode == VKUIOnClick) return -1;
     return 0;
 }
 
@@ -718,7 +725,7 @@ static BOOL opcodeIs3DPrimitive(VKOpcode opcode) {
 static BOOL opcodeHasNoName(VKOpcode opcode) {
     return opcode == VKOut || opcode == VKHalt || opcode == VKLabel || opcode == VKJump || opcode == VKIf || opcode == VKUnless ||
         (opcode >= VKWindow && opcode <= VKUIInput) || (opcode >= VKUIColor && opcode <= VKUIAutoTurn) ||
-        opcode == VKImport || opcode == VKUIID || opcode == VKUIBind || (opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs2DGameInstruction(opcode) ||
+        opcode == VKImport || opcode == VKUIID || opcode == VKUIBind || opcode == VKUIOnClick || (opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs2DGameInstruction(opcode) ||
         opcode == VKTerminalRun || opcode == VKTerminalEcho || opcode == VKTerminalKeywords || opcode == VKCite || opcode == VKCodecList ||
         opcode == VKAIConfigure || opcode == VKTrain || opcode == VKAIClear ||
         opcode == VKServerScript || opcode == VKLocalScript || (opcode >= VKNetListen && opcode <= VKNetBroadcast) ||
@@ -733,6 +740,9 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
     NSMutableArray<NSString *> *result = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSNumber *> *labels = [NSMutableDictionary dictionary], *definitions = [NSMutableDictionary dictionary];
     NSMutableSet<NSString *> *reads = [NSMutableSet set], *usedLabels = [NSMutableSet set];
+    definitions[@"event_button_id"] = @0;
+    definitions[@"event_button_text"] = @0;
+    [reads addObjectsFromArray:@[@"event_button_id", @"event_button_text"]];
     NSMutableDictionary<NSString *, NSNumber *> *uiIDTypes = [NSMutableDictionary dictionary];
     NSMutableArray *parsed = [NSMutableArray array];
     for (NSUInteger index = 0; index < lines.count; index++) {
@@ -754,6 +764,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
     BOOL declaredScriptRole = NO, sawInstruction = NO;
     VKOpcode scriptRole = 0;
     NSMutableSet<NSString *> *uiIDs = [NSMutableSet set];
+    NSMutableSet<NSString *> *callbackIDs = [NSMutableSet set];
     VKOpcode previousUI = 0;
     for (NSArray *entry in parsed) {
         NSUInteger number = [entry[0] unsignedIntegerValue];
@@ -819,6 +830,17 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             }
             previousUI = opcode;
         }
+        if (opcode == VKUIOnClick) {
+            [usedLabels addObject:tokens[2]];
+            if (![uiIDs containsObject:tokens[1]])
+                [result addObject:[NSString stringWithFormat:@"Error %@: ui_onclick refers to unknown UI id %@.", position, tokens[1]]];
+            else if ([uiIDTypes[tokens[1]] unsignedCharValue] != VKUIButton)
+                [result addObject:[NSString stringWithFormat:@"Error %@: ui_onclick requires a button id.", position]];
+            else if ([callbackIDs containsObject:tokens[1]])
+                [result addObject:[NSString stringWithFormat:@"Error %@: Button %@ already has a callback.", position, tokens[1]]];
+            else
+                [callbackIDs addObject:tokens[1]];
+        }
         if (opcode == VKLabel) {
             NSString *name = tokens[1];
             if (labels[name]) [result addObject:[NSString stringWithFormat:@"Error %@: Label %@ is already defined on line %@.", position, name, labels[name]]];
@@ -868,7 +890,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         NSString *position = [NSString stringWithFormat:@"line %@", entry[0]];
         if (opcode == VKUIFrame2D || opcode == VKUIFrame3D) insideFrameCallback = YES;
         else if (opcode == VKUIEndFrame2D || opcode == VKUIEndFrame3D) insideFrameCallback = NO;
-        if (opcode == VKJump || opcode == VKIf || opcode == VKUnless) {
+        if (opcode == VKJump || opcode == VKIf || opcode == VKUnless || opcode == VKUIOnClick) {
             NSString *target = tokens[opcode == VKJump ? 1 : 2];
             if (!labels[target]) [result addObject:[NSString stringWithFormat:@"Error %@: Unknown label %@.", position, target]];
         }
@@ -901,6 +923,22 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
 }
 
 + (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui error:(NSString **)error {
+    return [self run:bytecode ui:ui variables:[NSMutableDictionary dictionary] error:error];
+}
+
++ (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables error:(NSString **)error {
+    return [self run:bytecode ui:ui variables:variables startLabel:nil error:error];
+}
+
++ (NSString *)runCallback:(NSData *)bytecode label:(NSString *)label variables:(NSMutableDictionary *)variables error:(NSString **)error {
+    if (!label.length || !variables) { if (error) *error = @"A callback needs a label and program variables."; return nil; }
+    NSMutableDictionary *workingVariables = [variables mutableCopy];
+    NSString *output = [self run:bytecode ui:[NSMutableArray array] variables:workingVariables startLabel:label error:error];
+    if (output) [variables setDictionary:workingVariables];
+    return output;
+}
+
++ (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables startLabel:(NSString *)startLabel error:(NSString **)error {
     const uint8_t *bytes = bytecode.bytes;
     if (bytecode.length < 4 || memcmp(bytes, "VK01", 4)) { if (error) *error = @"Invalid Vektkove bytecode."; return nil; }
     NSUInteger position = 4;
@@ -928,9 +966,12 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
         [instructions addObject:@[@(opcode), operands]];
     }
-    NSMutableDictionary *variables = [NSMutableDictionary dictionary];
+    if (!variables) variables = [NSMutableDictionary dictionary];
+    if (!variables[@"event_button_id"]) variables[@"event_button_id"] = @"";
+    if (!variables[@"event_button_text"]) variables[@"event_button_text"] = @"";
     VKAIState *aiState = [[VKAIState alloc] init];
     NSMutableSet<NSString *> *uiIDs = [NSMutableSet set];
+    NSMutableSet<NSString *> *callbackIDs = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSNumber *> *uiIDTypes = [NSMutableDictionary dictionary];
     NSMutableString *output = [NSMutableString string];
     NSString *uiColor = @"#DCE7F5";
@@ -941,7 +982,14 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
     NSMutableArray<VKTCPChannel *> *networkClients = [NSMutableArray array];
     BOOL sawScene3D = NO, sawCamera3D = NO, sawScene2D = NO, sawFrame2D = NO, sawGravity2D = NO, sawFrame3D = NO, sawGravity3D = NO;
     NSMutableSet<NSString *> *scene2DIDs = [NSMutableSet set];
-    for (NSUInteger index = 0; index < instructions.count; index++) {
+    NSUInteger startIndex = 0;
+    BOOL callbackMode = startLabel != nil;
+    if (startLabel) {
+        NSNumber *destination = labels[startLabel];
+        if (!destination) { if (error) *error = [NSString stringWithFormat:@"Unknown callback label %@.", startLabel]; return nil; }
+        startIndex = destination.unsignedIntegerValue;
+    }
+    for (NSUInteger index = startIndex; index < instructions.count; index++) {
         VKOpcode opcode = [instructions[index][0] unsignedCharValue];
         NSArray *operands = instructions[index][1];
         if (opcode == VKImport) {
@@ -953,6 +1001,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             continue;
         }
         BOOL uiInstruction = opcodeIsUIInstruction(opcode);
+        if (callbackMode && uiInstruction) { if (error) *error = @"UI commands cannot run inside a button callback."; return nil; }
         if (uiInstruction && !importedUI) { if (error) *error = @"Add 'import ui' before using UI instructions."; return nil; }
         if (opcode == VKServerScript || opcode == VKLocalScript) {
             if (scriptRole || index != 0) { if (error) *error = @"Declare one script role as the first instruction."; return nil; }
@@ -1131,6 +1180,30 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
                 return nil;
             }
             [ui addObject:@[@(opcode), @[identifier, name, [value description]]]];
+            continue;
+        }
+        if (opcode == VKUIOnClick) {
+            NSString *runtimeError = nil;
+            id identifier = valueOf(operands[0], variables, &runtimeError);
+            if (runtimeError) { if (error) *error = runtimeError; return nil; }
+            if (![identifier isKindOfClass:NSString.class] || ![uiIDs containsObject:identifier]) {
+                if (error) *error = @"ui_onclick needs an existing button id.";
+                return nil;
+            }
+            if ([uiIDTypes[identifier] unsignedCharValue] != VKUIButton) {
+                if (error) *error = @"ui_onclick requires a button id.";
+                return nil;
+            }
+            if ([callbackIDs containsObject:identifier]) {
+                if (error) *error = [NSString stringWithFormat:@"Button %@ already has a callback.", identifier];
+                return nil;
+            }
+            if (!labels[operands[1]]) {
+                if (error) *error = [NSString stringWithFormat:@"Unknown callback label %@.", operands[1]];
+                return nil;
+            }
+            [callbackIDs addObject:identifier];
+            [ui addObject:@[@(opcode), @[identifier, operands[1]]]];
             continue;
         }
         if (opcode >= VKUIScene3D && opcode <= VKUISpin3D) {

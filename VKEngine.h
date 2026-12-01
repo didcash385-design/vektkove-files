@@ -23,7 +23,8 @@ VKUIMesh3D,
 		VKEncode, VKDecode, VKCodecList,
 		VKAIConfigure, VKTrain, VKAIClear, VKAIAsk,
 		VKUIKeyMove3D, VKUIVoxel3D, VKUIVoxelControls3D, VKUIRemove3D, VKUIFollow3D, VKUIAnimate3D, VKClamp, VKNetPeerCount,
-		VKTrack, VKTrackAdd, VKTrackCount, VKTrackMin, VKTrackMax, VKTrackReset, VKSave, VKLoad
+		VKTrack, VKTrackAdd, VKTrackCount, VKTrackMin, VKTrackMax, VKTrackReset, VKSave, VKLoad,
+		VKUIOnClick
 };
 
 @interface VKEngine : NSObject
@@ -31,6 +32,8 @@ VKUIMesh3D,
 + (NSArray<NSString *> *)diagnose:(NSString *)source;
 + (NSString *)run:(NSData *)bytecode error:(NSString **)error;
 + (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui error:(NSString **)error;
++ (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables error:(NSString **)error;
++ (NSString *)runCallback:(NSData *)bytecode label:(NSString *)label variables:(NSMutableDictionary *)variables error:(NSString **)error;
 + (NSArray<NSString *> *)keywords;
 + (NSUInteger)keywordCount;
 + (NSUInteger)baseKeywordCount;

@@ -1,4 +1,4 @@
-# Vektkove 1.6.0 Manual
+# Vektkove 1.7.0 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -141,7 +141,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.6.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.7.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -226,6 +226,7 @@ The program must execute `import ui` before its `window` instruction or any othe
 | `ui_color` | `"#RRGGBB"` | Set the background color of following labels, inputs, and buttons. | `ui_colour`, `set_ui_color` |
 | `ui_id` | id | Name the immediately preceding label, input, button, or 3D mesh. IDs must be unique. | Prefix variants only |
 | `ui_bind` | id variable | Bind a named label or input to a previously defined variable. | Prefix variants only |
+| `ui_onclick` | button_id label | Run a named label when the button is clicked. | `on_click`, `button_callback`, `on_button_click`, and prefix variants |
 | `ui_scene3d` | x y width height | Add one interactive 3D viewport to the window. | `scene3d`, `make_scene3d` |
 | `ui_camera3d` | x y z | Position the camera looking toward the origin. | `camera3d`, `scene_camera` |
 | `ui_light3d` | x y z intensity | Add a white point light. | `light3d`, `scene_light` |
@@ -288,11 +289,45 @@ ui_button "Say hello" 20 112 140 36 "Hello, {input}!"
 halt
 ```
 
-Buttons show their message in an alert. `{input}` inserts the current text from the first input in the window. `{Placeholder}` inserts the value of an input with that exact placeholder; use braces around the placeholder text. Buttons do not execute arbitrary Vektkove instructions or update program variables after the window opens.
+Buttons without callbacks show their message in an alert. `{input}` inserts the current text from the first input in the window. `{Placeholder}` inserts the value of an input with that exact placeholder; use braces around the placeholder text. A button with a callback runs its named Vektkove label instead; any output from the callback is shown in an alert.
 
 `ui_color` accepts a quoted six-digit hex color and affects following controls only. It does not recolor controls already created. Text contrast is selected from the control background color.
 
 Use `ui_id "identifier"` immediately after a label, input, button, or 3D mesh to name it. Then use `ui_bind "identifier" variable` to connect a label or input to a variable declared with `text` or `set`. An input updates its variable as the user types; every bound label and input reflects the same value. Binding a label displays the variable's current value. IDs are unique, and bindings must refer to an existing ID and variable.
+
+Use `ui_onclick "button_id" callback_label` to execute a named label when the identified button is clicked. The callback can use normal language instructions, conditions, labels, and persistent variables. Bind inputs with `ui_bind` to make their latest text available to the callback. The built-in text variables `$event_button_id` and `$event_button_text` contain the clicked button's ID and title. Callback changes to variables persist for later clicks and update bound labels and inputs. Callback UI-construction commands are rejected; place controls in the initial program and end the initial path and each callback with `halt` to keep them separate.
+
+```text
+set clicks 0
+text username "Guest"
+import ui
+window "Button callbacks" 420 220
+ui_input "Your name" 20 20 240 32
+ui_id "name_input"
+ui_bind "name_input" username
+ui_button "Say hello" 20 68 140 36 "Hello!"
+ui_id "say_hello"
+ui_onclick "say_hello" greet
+halt
+
+label greet
+track_count clicks
+unless $username ask_for_name
+text greeting "Hello, "
+concat greeting $username
+out $greeting
+out $event_button_id
+out $event_button_text
+out $clicks
+halt
+
+label ask_for_name
+out "Please enter your name."
+out $clicks
+halt
+```
+
+The complete example is [examples/button_callbacks.vk](examples/button_callbacks.vk). A callback failure is reported in the launcher and does not commit its variable changes.
 
 ```text
 text username "Guest"
@@ -409,7 +444,7 @@ The `vkport` portable runner supports a separate, reduced language implementatio
 
 ## Limits and Errors
 
-The 1.6.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 1.7.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

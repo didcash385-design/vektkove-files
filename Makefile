@@ -20,6 +20,7 @@ portable-test: vk $(SODIUM)/lib/libsodium.a
 	node portable/archive_test.mjs /tmp/vkport-test
 	node portable/game_state_test.mjs /tmp/vkport-test
 	/tmp/vkport-test compile examples/game2d.vk /tmp/vektkove-game2d-portable.vkb
+	/tmp/vkport-test compile examples/button_callbacks.vk /tmp/vektkove-button-callbacks-portable.vkb
 	/tmp/vkport-test compile examples/multi_server.vk /tmp/vektkove-multi-server-portable.vkb
 	/tmp/vkport-test compile examples/multi_client.vk /tmp/vektkove-multi-client-portable.vkb
 	sh portable/net_test.sh /tmp/vkport-test
@@ -55,8 +56,8 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) engin
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 1.6.0"
-	@test "`./vkport --version`" = "Vektkove 1.6.0"
+	@test "`./vk --version`" = "Vektkove 1.7.0"
+	@test "`./vkport --version`" = "Vektkove 1.7.0"
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vkport run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	./engine_test
@@ -66,6 +67,8 @@ test: all engine_test
 	./vk run /tmp/vektkove-test.vkb
 	./vk check examples/hello.vk
 	./vkport check examples/hello.vk
+	./vk check examples/button_callbacks.vk
+	./vkport check examples/button_callbacks.vk
 	@test "`./vk score examples/hello.vk`" = 1
 	@test "`./vkport score LICENSE`" = 0
 	./vk compile examples/scene3d.vk /tmp/vektkove-scene3d-test.vkb
@@ -86,6 +89,8 @@ test: all engine_test
 	./vk compile examples/ai.vk /tmp/vektkove-ai-example.vkb
 	./vk compile examples/game2d.vk /tmp/vektkove-game2d-test.vkb
 	./vk run /tmp/vektkove-game2d-test.vkb
+	./vk compile examples/button_callbacks.vk /tmp/vektkove-button-callbacks-test.vkb
+	./vkport compile examples/button_callbacks.vk /tmp/vektkove-button-callbacks-portable-test.vkb
 	./vk compile examples/server.vk /tmp/vektkove-server-test.vkb
 	./vk compile examples/client.vk /tmp/vektkove-client-test.vkb
 	./vk compile examples/multi_server.vk /tmp/vektkove-multi-server-test.vkb
@@ -101,5 +106,5 @@ test: all engine_test
 	node portable/archive_test.mjs ./vkport
 	node portable/game_state_test.mjs ./vkport
 	sh portable/net_test.sh ./vkport
-	@test `./vk keywords | wc -l | tr -d ' '` -eq 1530
+	@test `./vk keywords | wc -l | tr -d ' '` -eq 1546
 	@test "`./vkport keyword-count`" = "`./vk keywords | wc -l | tr -d ' '`"

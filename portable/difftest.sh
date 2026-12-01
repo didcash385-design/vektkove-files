@@ -33,6 +33,10 @@ check() {
 check 'text g "Hello"\nout $g\nset t 2\nadd t 3\nout $t\nhalt\nout "no"'
 check "track score 10\ntrack_add score 5\ntrack_count events\ntrack_min low 90\ntrack_min low 70\ntrack_max best 8\ntrack_max best 12\nsave \"$WORK/state.json\"\ntrack score 0\ntrack_reset events\nload \"$WORK/state.json\"\nout \$score\nout \$events\nout \$low\nout \$best" success
 check 'set hits 0\nimport ui\nwindow "Tracker" 100 100\nui_scene2d 0 0 100 100\nui_frame2d\ntrack_count hits\nui_end_frame2d' success
+check 'set clicks 0\nimport ui\nwindow "Callbacks" 100 100\nui_button "Click" 0 0 20 20 ""\nui_id "click"\nbutton_callback "click" clicked\nhalt\nlabel clicked\ntrack_count clicks\nout $clicks\nhalt' success
+check 'import ui\nwindow "Bad callback" 100 100\nui_label "Label" 0 0 20 20\nui_id "label"\nui_onclick "label" clicked\nlabel clicked\nhalt'
+check 'import ui\nwindow "Bad callback" 100 100\nui_button "Button" 0 0 20 20 ""\nui_id "button"\nui_onclick "button" missing\nhalt'
+check 'import ui\nwindow "Bad callback" 100 100\nui_button "Button" 0 0 20 20 ""\nui_id "button"\nui_onclick "button" first\nui_onclick "button" second\nhalt\nlabel first\nhalt\nlabel second\nhalt'
 check 'set a 0x10\nout $a\nset b 5.\nout $b\nset c 1e5\nout $c\nset d 100000000\nout $d\nset e 1e15\nout $e'
 check 'set f 100000000000000000000\nout $f\nset g 0.1\nadd g 0.2\nout $g\nset h 1\ndivide h 3\nout $h'
 check 'set i inf\nout $i\nset j +7\nout $j\nset k 1e400\nout $k\nset l 1e-7\nout $l\nset m 123456789012345678\nout $m\nset n -0\nout $n'

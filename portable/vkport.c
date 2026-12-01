@@ -20,7 +20,7 @@
 #include "vkai.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.6.0"
+#define VK_VERSION "1.7.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -69,7 +69,7 @@ enum {
     OP_ENCODE, OP_DECODE, OP_CODECLIST,
     OP_AICONFIGURE, OP_TRAIN, OP_AICLEAR, OP_AIASK,
     OP_UIKEYMOVE3D, OP_UIVOXEL3D, OP_UIVOXELCONTROLS3D, OP_UIREMOVE3D, OP_UIFOLLOW3D, OP_UIANIMATE3D, OP_CLAMP, OP_NETPEERCOUNT,
-    OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD
+    OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD, OP_UIONCLICK
 };
 
 typedef struct { const char *aliases; int opcode; int arity; } Definition;
@@ -147,7 +147,8 @@ static const Definition definitions[] = {
     {"track track_set game_track", OP_TRACK, 2}, {"track_add game_track_add", OP_TRACKADD, 2},
     {"track_count game_track_count", OP_TRACKCOUNT, 1}, {"track_min game_track_min", OP_TRACKMIN, 2},
     {"track_max game_track_max", OP_TRACKMAX, 2}, {"track_reset game_track_reset", OP_TRACKRESET, 1},
-    {"save save_game game_save", OP_SAVE, 1}, {"load load_game game_load", OP_LOAD, 1}
+    {"save save_game game_save", OP_SAVE, 1}, {"load load_game game_load", OP_LOAD, 1},
+    {"ui_onclick on_click button_callback on_button_click", OP_UIONCLICK, 2}
 };
 #define DEFINITION_COUNT (sizeof(definitions) / sizeof(definitions[0]))
 
@@ -273,7 +274,7 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 if (message[0]) { free_tokens(tokens, count); return 0; }
             } else if ((command.opcode >= OP_WINDOW && command.opcode <= OP_UIINPUT) ||
                        (command.opcode >= OP_UICOLOR && command.opcode <= OP_UIAUTOTURN) ||
-                       command.opcode == OP_UIID || command.opcode == OP_UIBIND ||
+                       command.opcode == OP_UIID || command.opcode == OP_UIBIND || command.opcode == OP_UIONCLICK ||
                        (command.opcode >= OP_UISCENE3D && command.opcode <= OP_UISPIN3D) ||
                        (command.opcode >= OP_UISCENE2D && command.opcode <= OP_UIKEYMOVE2D) ||
                        (command.opcode >= OP_UIPHYSICS2D && command.opcode <= OP_UIMESH3D) || (command.opcode >= OP_UIKEYMOVE3D && command.opcode <= OP_UIANIMATE3D)) {
@@ -832,7 +833,7 @@ static char *vk_game_receive_message(VkSocket socket) {
     return text;
 }
 
-static int grow_ui_ids(char ***ids, int **types, size_t *capacity, size_t count) {
+static int grow_ui_ids(char ***ids, int **types, int **callbacks, size_t *capacity, size_t count) {
     if (count < *capacity) return 1;
     if (*capacity > SIZE_MAX / 2 / sizeof(**ids)) return 0;
     size_t next = *capacity ? *capacity * 2 : 32;
@@ -842,13 +843,16 @@ static int grow_ui_ids(char ***ids, int **types, size_t *capacity, size_t count)
     int *grown_types = realloc(*types, next * sizeof(**types));
     if (!grown_types) return 0;
     *types = grown_types;
+    int *grown_callbacks = realloc(*callbacks, next * sizeof(**callbacks));
+    if (!grown_callbacks) return 0;
+    *callbacks = grown_callbacks;
     *capacity = next;
     return 1;
 }
 
 static int run_bytecode(const unsigned char *data, size_t length, Buffer *output, char *message, size_t size, size_t *ui_total) {
     Instruction *code = NULL; size_t count = 0, ui_count = 0; int last_ui_op = 0;
-    char **ui_ids = NULL; int *ui_id_types = NULL; size_t ui_id_count = 0, ui_id_capacity = 0; int imported_ui = 0;
+    char **ui_ids = NULL; int *ui_id_types = NULL, *ui_id_callbacks = NULL; size_t ui_id_count = 0, ui_id_capacity = 0; int imported_ui = 0;
     int has_scene3d = 0, has_camera3d = 0, has_scene2d = 0, has_frame2d = 0, has_frame3d = 0, has_gravity2d = 0, has_gravity3d = 0;
     int script_role = 0;
     VkSocket network_socket = VK_INVALID_SOCKET;
@@ -871,7 +875,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             imported_ui = 1;
             continue;
         }
-        int is_ui = (op >= OP_WINDOW && op <= OP_UIINPUT) || (op >= OP_UICOLOR && op <= OP_UIAUTOTURN) || op == OP_UIID || op == OP_UIBIND || (op >= OP_UISCENE3D && op <= OP_UISPIN3D) || (op >= OP_UISCENE2D && op <= OP_UIKEYMOVE2D) || (op >= OP_UIPHYSICS2D && op <= OP_UIMESH3D) || (op >= OP_UIKEYMOVE3D && op <= OP_UIANIMATE3D);
+        int is_ui = (op >= OP_WINDOW && op <= OP_UIINPUT) || (op >= OP_UICOLOR && op <= OP_UIAUTOTURN) || op == OP_UIID || op == OP_UIBIND || op == OP_UIONCLICK || (op >= OP_UISCENE3D && op <= OP_UISPIN3D) || (op >= OP_UISCENE2D && op <= OP_UIKEYMOVE2D) || (op >= OP_UIPHYSICS2D && op <= OP_UIMESH3D) || (op >= OP_UIKEYMOVE3D && op <= OP_UIANIMATE3D);
         if (is_ui && !imported_ui) { snprintf(message, size, "Add 'import ui' before using UI instructions."); goto done; }
         if (op == OP_SERVERSCRIPT || op == OP_LOCALSCRIPT) {
             if (script_role || index != 0) { snprintf(message, size, "Declare one script role as the first instruction."); goto done; }
@@ -1027,7 +1031,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (take) index = destination;
             continue;
         }
-        if (op == OP_UIID || op == OP_UIBIND) {
+        if (op == OP_UIID || op == OP_UIBIND || op == OP_UIONCLICK) {
             if (ui_count == 0) { snprintf(message, size, "Create a window before using UI ids or bindings."); goto done; }
             if (op == OP_UIID) {
                 if (!((last_ui_op >= OP_UILABEL && last_ui_op <= OP_UIINPUT) || (last_ui_op >= OP_UIBOX3D && last_ui_op <= OP_UIPLANE3D) || last_ui_op == OP_UIMESH3D)) { snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
@@ -1035,12 +1039,13 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
                 if (identifier.is_number || !identifier.text || !identifier.text[0]) { value_clear(&identifier); snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
                 for (size_t id = 0; id < ui_id_count; id++) if (!strcmp(ui_ids[id], identifier.text)) { value_clear(&identifier); snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
-                if (!grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_capacity, ui_id_count)) { value_clear(&identifier); goto done; }
+                if (!grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_callbacks, &ui_id_capacity, ui_id_count)) { value_clear(&identifier); goto done; }
                 ui_ids[ui_id_count] = identifier.text;
-                ui_id_types[ui_id_count++] = last_ui_op;
+                ui_id_types[ui_id_count] = last_ui_op;
+                ui_id_callbacks[ui_id_count++] = 0;
                 identifier.text = NULL;
                 last_ui_op = OP_UIID;
-            } else {
+            } else if (op == OP_UIBIND) {
                 Value identifier = {0};
                 if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
                 size_t id = 0;
@@ -1048,6 +1053,20 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 value_clear(&identifier);
                 if (id == ui_id_count || (ui_id_types[id] != OP_UILABEL && ui_id_types[id] != OP_UIINPUT) || !find_variable(&variables, ins->operands[1])) { snprintf(message, size, "ui_bind needs an existing label or input id and defined variable name."); goto done; }
                 last_ui_op = OP_UIBIND;
+            } else {
+                Value identifier = {0};
+                if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
+                size_t id = 0;
+                while (id < ui_id_count && (identifier.is_number || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
+                value_clear(&identifier);
+                int label_found = 0;
+                for (size_t j = 0; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[j].operands[0], ins->operands[1])) { label_found = 1; break; }
+                if (id == ui_id_count) { snprintf(message, size, "ui_onclick needs an existing button id."); goto done; }
+                if (ui_id_types[id] != OP_UIBUTTON) { snprintf(message, size, "ui_onclick requires a button id."); goto done; }
+                if (!label_found) { snprintf(message, size, "Unknown callback label %s.", ins->operands[1]); goto done; }
+                if (ui_id_callbacks[id]) { snprintf(message, size, "Button %s already has a callback.", ui_ids[id]); goto done; }
+                ui_id_callbacks[id] = 1;
+                last_ui_op = OP_UIONCLICK;
             }
             continue;
         }
@@ -1133,10 +1152,11 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     int valid_color = good && !parts[ins->count - 1].is_number && color && strlen(color) == 7 && color[0] == '#';
                     for (size_t digit = 1; valid_color && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid_color = 0;
                     if (good && !valid_color) { snprintf(message, size, "2D object color must use #RRGGBB."); good = 0; }
-                    if (good && !grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_capacity, ui_id_count)) good = 0;
+                    if (good && !grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_callbacks, &ui_id_capacity, ui_id_count)) good = 0;
                     if (good) {
                         ui_ids[ui_id_count] = identifier->text;
-                        ui_id_types[ui_id_count++] = op;
+                        ui_id_types[ui_id_count] = op;
+                        ui_id_callbacks[ui_id_count++] = 0;
                         identifier->text = NULL;
                     }
                 } else {
@@ -1627,6 +1647,7 @@ done:
     for (size_t id = 0; id < ui_id_count; id++) free(ui_ids[id]);
     free(ui_ids);
     free(ui_id_types);
+    free(ui_id_callbacks);
     for (size_t i = 0; i < variables.count; i++) { free(variables.items[i].name); value_clear(&variables.items[i].value); }
     free(variables.items);
     release_instructions(code, count);

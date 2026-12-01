@@ -1262,8 +1262,14 @@ static BOOL VK2DDetectCollision(VK2DGameObject *first, VK2DGameObject *second, C
 - (void)dealloc { [self.animationTimer invalidate]; }
 @end
 
+@class VKBoundInputField;
 @interface VKActionButton : NSButton
 @property (copy) NSString *message;
+@property (copy) NSString *callbackLabel;
+@property (strong) NSData *callbackBytecode;
+@property (strong) NSMutableDictionary *callbackVariables;
+@property (strong) NSDictionary<NSString *, NSArray<NSTextField *> *> *boundLabelsByVariable;
+@property (strong) NSDictionary<NSString *, NSArray<VKBoundInputField *> *> *boundInputsByVariable;
 @end
 @implementation VKActionButton
 @end
@@ -1394,6 +1400,8 @@ static BOOL testInstrumentRendering(NSString *instrument) {
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *manualCategoryBaseCounts;
 @property NSUInteger manualCount;
 @property NSUInteger manualPage;
+- (void)showUI:(NSArray *)ui;
+- (void)showUI:(NSArray *)ui bytecode:(NSData *)bytecode variables:(NSMutableDictionary *)variables;
 @end
 
 static NSButton *button(NSString *title, NSRect frame, id target, SEL action) {
@@ -1452,7 +1460,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     [self createMenu];
     if (self.launcherMode) { [self createLauncherWindow]; return; }
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 720) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Vektkove 1.6.0";
+    self.window.title = @"Vektkove 1.7.0";
     self.window.delegate = self;
     self.window.minSize = NSMakeSize(800, 570);
     [self.window center];
@@ -1615,7 +1623,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     NSAttributedString *credits = [[NSAttributedString alloc] initWithString:creditText attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10]}];
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @"Vektkove",
-        NSAboutPanelOptionApplicationVersion: @"1.6.0",
+        NSAboutPanelOptionApplicationVersion: @"1.7.0",
         NSAboutPanelOptionCredits: credits
     }];
 }
@@ -2102,10 +2110,11 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     if (!code) { self.output.string = errorCount ? [report stringByAppendingString:@"Not run: fix the errors above."] : [@"Compile error: " stringByAppendingString:error]; return; }
     if (errorCount) { self.output.string = [report stringByAppendingString:@"Not run: fix the errors above."]; return; }
     NSMutableArray *ui = [NSMutableArray array];
-    NSString *output = [VKEngine run:code ui:ui error:&error];
+    NSMutableDictionary *variables = [NSMutableDictionary dictionary];
+    NSString *output = [VKEngine run:code ui:ui variables:variables error:&error];
     if (!output) { self.output.string = [report stringByAppendingFormat:@"Runtime error: %@", error]; return; }
     self.output.string = [report stringByAppendingString:output.length ? output : @"Finished with no output."];
-    if (ui.count) [self showUI:ui];
+    if (ui.count) [self showUI:ui bytecode:code variables:variables];
 }
 
 - (NSTask *)startLauncherWithSource:(NSString *)source arguments:(NSArray<NSString *> *)arguments output:(NSPipe *)output error:(NSError **)error {
@@ -2193,6 +2202,10 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
 }
 
 - (void)showUI:(NSArray *)ui {
+    [self showUI:ui bytecode:nil variables:nil];
+}
+
+- (void)showUI:(NSArray *)ui bytecode:(NSData *)bytecode variables:(NSMutableDictionary *)variables {
     NSArray *windowValues = ui[0][1];
     VKProgramWindow *window = [[VKProgramWindow alloc] initWithContentRect:NSMakeRect(0, 0, [windowValues[1] doubleValue], [windowValues[2] doubleValue]) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
     window.title = [windowValues[0] description];
@@ -2203,6 +2216,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     NSMutableArray<NSArray *> *startupActions = [NSMutableArray array];
     NSMutableDictionary<NSString *, NSView *> *viewsByID = [NSMutableDictionary dictionary];
     NSMutableArray<NSArray *> *bindings = [NSMutableArray array];
+    NSMutableArray<NSArray *> *callbackBindings = [NSMutableArray array];
     NSView *lastControl = nil;
     VK3DObject *lastSceneObject = nil;
     VK3DView *sceneView = nil;
@@ -2236,7 +2250,10 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
             continue;
         }
         if (opcode == VKUIID) {
-            if (lastControl) viewsByID[values[0]] = lastControl;
+            if (lastControl) {
+                viewsByID[values[0]] = lastControl;
+                if ([lastControl isKindOfClass:VKActionButton.class]) ((VKActionButton *)lastControl).identifier = values[0];
+            }
             if (lastSceneObject) {
                 lastSceneObject.identifier = values[0];
                 sceneView.objectsByID[values[0]] = lastSceneObject;
@@ -2244,6 +2261,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
             continue;
         }
         if (opcode == VKUIBind) { [bindings addObject:values]; continue; }
+        if (opcode == VKUIOnClick) { [callbackBindings addObject:values]; continue; }
         if (opcode == VKUINote || opcode == VKUISound) { [startupActions addObject:@[@(opcode), values]]; continue; }
         if (opcode == VKUIScene3D) {
             sceneView = [[VK3DView alloc] initWithFrame:NSMakeRect([values[0] doubleValue], [values[1] doubleValue], [values[2] doubleValue], [values[3] doubleValue])];
@@ -2454,6 +2472,19 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
         NSView *view = viewsByID[binding[0]];
         if ([view isKindOfClass:VKBoundInputField.class]) ((VKBoundInputField *)view).boundInputs = inputsByVariable[binding[1]];
     }
+    for (NSArray *binding in callbackBindings) {
+        NSView *view = viewsByID[binding[0]];
+        if (![view isKindOfClass:VKActionButton.class] || !bytecode || !variables) {
+            self.output.string = [NSString stringWithFormat:@"Could not attach callback for button %@.", binding[0]];
+            continue;
+        }
+        VKActionButton *button = (VKActionButton *)view;
+        button.callbackLabel = binding[1];
+        button.callbackBytecode = bytecode;
+        button.callbackVariables = variables;
+        button.boundLabelsByVariable = labelsByVariable;
+        button.boundInputsByVariable = inputsByVariable;
+    }
     __weak VKApp *weakSelf = self;
     __weak VKProgramWindow *weakWindow = window;
     __weak VK3DView *weakSceneView = sceneView;
@@ -2536,6 +2567,44 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     return message;
 }
 - (void)showMessage:(VKActionButton *)sender {
+    if (sender.callbackLabel.length) {
+        NSMutableDictionary *variables = sender.callbackVariables;
+        if (!sender.callbackBytecode || !variables) {
+            self.output.string = [NSString stringWithFormat:@"Callback %@ is not available.", sender.callbackLabel];
+            return;
+        }
+        for (NSView *view in sender.superview.subviews) {
+            if ([view isKindOfClass:VKBoundInputField.class]) {
+                VKBoundInputField *input = (VKBoundInputField *)view;
+                if (input.bindingVariable.length) variables[input.bindingVariable] = input.stringValue;
+            }
+        }
+        variables[@"event_button_id"] = sender.identifier ?: @"";
+        variables[@"event_button_text"] = sender.title ?: @"";
+        NSString *error = nil;
+        NSString *callbackOutput = [VKEngine runCallback:sender.callbackBytecode label:sender.callbackLabel variables:variables error:&error];
+        if (!callbackOutput) {
+            self.output.string = [NSString stringWithFormat:@"Button callback %@ failed: %@", sender.callbackLabel, error ?: @"unknown error"];
+            NSAlert *alert = [[NSAlert alloc] init];
+            alert.messageText = self.output.string;
+            [alert beginSheetModalForWindow:sender.window completionHandler:nil];
+            return;
+        }
+        for (NSString *name in sender.boundLabelsByVariable) {
+            NSString *value = [variables[name] description];
+            if (!value) continue;
+            for (NSTextField *label in sender.boundLabelsByVariable[name]) label.stringValue = value;
+            for (VKBoundInputField *input in sender.boundInputsByVariable[name]) {
+                input.boundValues[name] = value;
+                input.stringValue = value;
+            }
+        }
+        self.output.string = callbackOutput.length ? callbackOutput : @"Callback completed with no output.";
+        NSAlert *alert = [[NSAlert alloc] init];
+        alert.messageText = callbackOutput.length ? callbackOutput : [self messageForButton:sender];
+        [alert beginSheetModalForWindow:sender.window completionHandler:nil];
+        return;
+    }
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = [self messageForButton:sender];
     [alert runModal];
@@ -3540,6 +3609,22 @@ int main(int argc, const char *argv[]) {
             boundInput.stringValue = @"Ada";
             [delegate controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:boundInput]];
             if (![boundLabel.stringValue isEqualToString:@"Ada"] || ![boundInput.boundValues[@"username"] isEqualToString:@"Ada"]) return 72;
+            NSString *callbackSource = @"set clicks 0\ntext username \"guest\"\nimport ui\nwindow \"Callbacks\" 320 180\nui_input \"Name\" 10 10 120 30\nui_id \"name_input\"\nui_bind \"name_input\" username\nui_label \"0\" 10 50 120 30\nui_id \"click_count\"\nui_bind \"click_count\" clicks\nui_button \"Submit\" 10 90 120 30 \"Default\"\nui_id \"submit\"\nui_onclick \"submit\" clicked\nhalt\nlabel clicked\ntrack_count clicks\ntext greeting \"Hello \"\nconcat greeting $username\nout $greeting\nhalt";
+            NSMutableArray *callbackUI = [NSMutableArray array];
+            NSMutableDictionary *callbackVariables = [NSMutableDictionary dictionary];
+            NSData *callbackCode = [VKEngine compile:callbackSource error:&error];
+            if (!callbackCode || ![VKEngine run:callbackCode ui:callbackUI variables:callbackVariables error:&error]) return 156;
+            [delegate showUI:callbackUI bytecode:callbackCode variables:callbackVariables];
+            VKProgramWindow *callbackWindow = (VKProgramWindow *)delegate.previewWindows.lastObject;
+            VKBoundInputField *callbackInput = (VKBoundInputField *)callbackWindow.contentView.subviews[0];
+            NSTextField *clickLabel = (NSTextField *)callbackWindow.contentView.subviews[1];
+            VKActionButton *callbackButton = (VKActionButton *)callbackWindow.contentView.subviews[2];
+            callbackInput.stringValue = @"Ada";
+            [delegate controlTextDidChange:[NSNotification notificationWithName:NSControlTextDidChangeNotification object:callbackInput]];
+            [callbackButton performClick:nil];
+            if ([callbackVariables[@"clicks"] integerValue] != 1 || ![clickLabel.stringValue isEqualToString:@"1"] ||
+                ![delegate.output.string isEqualToString:@"Hello Ada\n"]) return 157;
+            [callbackWindow.attachedSheet close];
             NSString *sceneSource = @"import ui\nwindow \"Scene\" 640 480\nui_scene3d 20 20 600 440\nui_camera3d 0 0 12\nui_light3d 4 6 8 900\nui_box3d 0 0 0 2 2 2 \"#FF5533\"\nui_id \"hero\"\nui_spin3d \"hero\" 3\nui_keymove3d \"hero\" \"w\" 1 0 0\nui_sphere3d 3 0 0 1 \"#33AAFF\"";
             NSMutableArray *sceneUI = [NSMutableArray array];
             NSData *sceneCode = [VKEngine compile:sceneSource error:&error];
