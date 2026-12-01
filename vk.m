@@ -1,5 +1,6 @@
 #import "VKEngine.h"
 #include "portable/vkcodec.h"
+#include "portable/vkcrypto.h"
 #include "portable/vkai.h"
 #include "portable/vkpy.h"
 #include <stdio.h>
@@ -14,11 +15,18 @@ static int fail(NSString *message) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 1.9.0");
+            puts("Vektkove 1.9.1");
             return 0;
         }
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 1.9.0\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\ntranspile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            puts("Vektkove 1.9.1\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\n.vebr files use authenticated encryption; keep the separate key file private and backed up. transpile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            return 0;
+        }
+        if (argc == 3 && !strcmp(argv[1], "keygen")) {
+            char message[512] = {0};
+            if (!vk_bytecode_keygen(argv[2], message, sizeof(message)))
+                return fail([NSString stringWithUTF8String:message] ?: @"Could not create bytecode key.");
+            puts("Created a 32-byte bytecode key. Store it separately from .vebr files.");
             return 0;
         }
         if (argc >= 3 && !strcmp(argv[1], "/createai")) {
@@ -80,17 +88,52 @@ int main(int argc, const char *argv[]) {
             if (!written) return fail(fileError.localizedDescription ?: @"Could not write translated Vektkove source.");
             return 0;
         }
-        if (argc < 3 || argc > 4) return fail(@"Usage: vk run file.vk|file.vkb | vk compile file.vk file.vkb | vk check file.vk | vk transpile-python file.py [out.vk] | vk keywords");
+        if (argc < 3 || argc > 6) return fail(@"Usage: vk run file.vk|file.vkb | vk run file.vebr --key-file keyfile | vk compile file.vk out.vkb | vk compile file.vk out.vebr --key-file keyfile | vk keygen keyfile");
         NSString *action = [NSString stringWithUTF8String:argv[1]];
         NSString *path = [NSString stringWithUTF8String:argv[2]];
         if (![action isEqualToString:@"run"] && ![action isEqualToString:@"compile"] && ![action isEqualToString:@"check"] && ![action isEqualToString:@"ast"] && ![action isEqualToString:@"score"]) return fail(@"Unknown action. Use run, compile, check, ast, score, transpile-python, or keywords.");
-        if (([action isEqualToString:@"compile"] && argc != 4) || (![action isEqualToString:@"compile"] && argc != 3)) return fail(@"Incorrect number of arguments.");
+        const char *keyFile = NULL;
+        if ([action isEqualToString:@"compile"]) {
+            if (argc == 6 && !strcmp(argv[4], "--key-file")) keyFile = argv[5];
+            else if (argc != 4) return fail(@"Usage: vk compile source.vk output.vkb|output.vebr [--key-file keyfile]");
+        } else if ([action isEqualToString:@"run"]) {
+            if (argc == 5 && !strcmp(argv[3], "--key-file")) keyFile = argv[4];
+            else if (argc != 3) return fail(@"Usage: vk run file.vk|file.vkb|file.vebr [--key-file keyfile]");
+        } else if (argc != 3) {
+            return fail(@"Incorrect number of arguments.");
+        }
+        BOOL encryptedOutput = [action isEqualToString:@"compile"] &&
+                [[NSString stringWithUTF8String:argv[3]].pathExtension.lowercaseString isEqualToString:@"vebr"];
+        if ([action isEqualToString:@"compile"] && encryptedOutput != (keyFile != NULL))
+            return fail(encryptedOutput ? @"Compiling .vebr requires --key-file KEYFILE. Create a key with vk keygen KEYFILE." : @"--key-file is only used when compiling .vebr bytecode.");
         NSError *fileError = nil;
         NSData *input = [NSData dataWithContentsOfFile:path options:0 error:&fileError];
         if (!input) return fail(fileError.localizedDescription);
         NSString *error = nil;
         NSData *bytecode = nil;
-        if ([path.pathExtension.lowercaseString isEqualToString:@"vkb"] && [action isEqualToString:@"run"]) bytecode = input;
+        BOOL encryptedInput = vk_bytecode_is_encrypted(input.bytes, input.length) ||
+                [path.pathExtension.lowercaseString isEqualToString:@"vebr"];
+        NSMutableData *decryptedBytecode = nil;
+        if (encryptedInput) {
+            if (![action isEqualToString:@"run"]) return fail(@".vebr files can only be used with vk run.");
+            if (!keyFile) return fail(@"Running encrypted bytecode requires --key-file KEYFILE.");
+            unsigned char key[VK_BYTECODE_KEYBYTES] = {0};
+            unsigned char *decrypted = NULL;
+            size_t decryptedLength = 0;
+            char message[512] = {0};
+            if (!vk_bytecode_read_key(keyFile, key, message, sizeof(message)))
+                return fail([NSString stringWithUTF8String:message] ?: @"Could not read bytecode key.");
+            int ok = vk_bytecode_decrypt(input.bytes, input.length, key, &decrypted, &decryptedLength,
+                    message, sizeof(message));
+            vk_bytecode_clear(key, sizeof(key));
+            if (!ok) return fail([NSString stringWithUTF8String:message] ?: @"Could not decrypt bytecode.");
+            decryptedBytecode = [NSMutableData dataWithBytes:decrypted length:decryptedLength];
+            vk_bytecode_clear(decrypted, decryptedLength);
+            free(decrypted);
+            bytecode = decryptedBytecode;
+        } else if (keyFile && [action isEqualToString:@"run"]) {
+            return fail(@"--key-file is only used when running .vebr bytecode.");
+        } else if ([path.pathExtension.lowercaseString isEqualToString:@"vkb"] && [action isEqualToString:@"run"]) bytecode = input;
         else {
             NSString *source = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
             if (!source) return fail(@"Source must be UTF-8 text.");
@@ -109,11 +152,28 @@ int main(int argc, const char *argv[]) {
             return 0;
         }
         if ([action isEqualToString:@"compile"]) {
-            if (![bytecode writeToFile:[NSString stringWithUTF8String:argv[3]] options:NSDataWritingAtomic error:&fileError]) return fail(fileError.localizedDescription);
+            if (encryptedOutput) {
+                unsigned char key[VK_BYTECODE_KEYBYTES] = {0};
+                unsigned char *encrypted = NULL;
+                size_t encryptedLength = 0;
+                char message[512] = {0};
+                if (!vk_bytecode_read_key(keyFile, key, message, sizeof(message)))
+                    return fail([NSString stringWithUTF8String:message] ?: @"Could not read bytecode key.");
+                int ok = vk_bytecode_encrypt(bytecode.bytes, bytecode.length, key, &encrypted, &encryptedLength,
+                        message, sizeof(message));
+                vk_bytecode_clear(key, sizeof(key));
+                if (!ok) return fail([NSString stringWithUTF8String:message] ?: @"Could not encrypt bytecode.");
+                NSData *encryptedData = [NSData dataWithBytes:encrypted length:encryptedLength];
+                vk_bytecode_clear(encrypted, encryptedLength);
+                free(encrypted);
+                if (![encryptedData writeToFile:[NSString stringWithUTF8String:argv[3]] options:NSDataWritingAtomic error:&fileError])
+                    return fail(fileError.localizedDescription);
+            } else if (![bytecode writeToFile:[NSString stringWithUTF8String:argv[3]] options:NSDataWritingAtomic error:&fileError]) return fail(fileError.localizedDescription);
             return 0;
         }
         NSMutableArray *ui = [NSMutableArray array];
         NSString *output = [VKEngine run:bytecode ui:ui error:&error];
+        if (decryptedBytecode) vk_bytecode_clear(decryptedBytecode.mutableBytes, decryptedBytecode.length);
         if (!output) return fail(error);
         printf("%s", output.UTF8String);
         if (ui.count) fprintf(stderr, "UI instructions require the Vektkove app.\n");

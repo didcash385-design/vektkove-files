@@ -1,4 +1,4 @@
-# Vektkove 1.9.0 Manual
+# Vektkove 1.9.1 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -225,7 +225,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.9.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.9.1. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -529,9 +529,21 @@ From this folder, run a source file, compile source, run bytecode, or list accep
 
 The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator, and can validate UI instructions, but it does not provide the native editor or render graphical UI.
 
+### Encrypted Bytecode
+
+The CLI can compile authenticated encrypted bytecode as `.vebr`. Generate a separate key file, compile, and run it with:
+
+```sh
+./vk keygen program.key
+./vk compile examples/hello.vk program.vebr --key-file program.key
+./vk run program.vebr --key-file program.key
+```
+
+The key file contains exactly 32 random bytes. On macOS and Linux it is created with owner-only permissions, and key generation refuses to overwrite an existing file. Keep the key file separate from `.vebr` files, back it up securely, and do not commit it to source control. The CLI reports an authentication error if the key is incorrect or the encrypted file has been changed or truncated. Encryption protects the bytecode file at rest; it does not protect a key that is exposed, or bytecode while it is running. The macOS editor and launcher do not currently open `.vebr` files.
+
 ## Limits and Errors
 
-The 1.9.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 1.9.1 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

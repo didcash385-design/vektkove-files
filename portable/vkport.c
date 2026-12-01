@@ -18,11 +18,12 @@
 #include <sys/stat.h>
 #include <sodium.h>
 #include "vkcodec.h"
+#include "vkcrypto.h"
 #include "vkai.h"
 #include "vkpy.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.9.0"
+#define VK_VERSION "1.9.1"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -2980,7 +2981,16 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\ntranspile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\n.vebr files use authenticated encryption; keep the separate key file private and backed up. transpile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "keygen")) {
+        char message[512] = "";
+        if (!vk_bytecode_keygen(argv[2], message, sizeof(message))) {
+            fprintf(stderr, "%s\n", message);
+            return 1;
+        }
+        puts("Created a 32-byte bytecode key. Store it separately from .vebr files.");
         return 0;
     }
     if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "transpile-python")) {
@@ -3034,12 +3044,71 @@ int main(int argc, char **argv) {
         printf("%zu\n", base);
         return 0;
     }
-    if ((argc != 3 || (strcmp(argv[1], "run") && strcmp(argv[1], "check") && strcmp(argv[1], "ast") && strcmp(argv[1], "score"))) && (argc != 4 || strcmp(argv[1], "compile"))) { fprintf(stderr, "Usage: vkport run file.vk|file.vkb | vkport compile file.vk out.vkb | vkport check file.vk | vkport ast file.vk | vkport score file.vk | vkport transpile-python file.py [out.vk] | vkport keyword-count\n"); return 1; }
+    int compile_action = !strcmp(argv[1], "compile");
+    int run_action = !strcmp(argv[1], "run");
+    const char *key_file = NULL;
+    if (compile_action) {
+        if (argc == 6 && !strcmp(argv[4], "--key-file")) key_file = argv[5];
+        else if (argc != 4) {
+            fprintf(stderr, "Usage: vk compile source.vk output.vkb|output.vebr [--key-file keyfile]\n");
+            return 1;
+        }
+    } else if (run_action) {
+        if (argc == 5 && !strcmp(argv[3], "--key-file")) key_file = argv[4];
+        else if (argc != 3) {
+            fprintf(stderr, "Usage: vk run file.vk|file.vkb|file.vebr [--key-file keyfile]\n");
+            return 1;
+        }
+    } else if (argc != 3 || (strcmp(argv[1], "check") && strcmp(argv[1], "ast") && strcmp(argv[1], "score"))) {
+        fprintf(stderr, "Usage: vk run file.vk|file.vkb | vk run file.vebr --key-file keyfile | vk compile source.vk output.vkb|output.vebr [--key-file keyfile] | vk check file.vk | vk ast file.vk | vk score file.vk\n");
+        return 1;
+    }
+    const char *output_dot = compile_action ? strrchr(argv[3], '.') : NULL;
+    int encrypted_output = output_dot && !strcasecmp(output_dot, ".vebr");
+    if (compile_action && encrypted_output != (key_file != NULL)) {
+        fprintf(stderr, encrypted_output ? "Compiling .vebr requires --key-file KEYFILE. Create a key with vk keygen KEYFILE.\n" : "--key-file is only used when compiling .vebr bytecode.\n");
+        return 1;
+    }
     Buffer input = {0}; char message[512] = "";
     if (!read_file(argv[2], &input)) return 1;
     Buffer bytecode = {0};
     const char *dot = strrchr(argv[2], '.');
-    if (dot && !strcmp(dot, ".vkb") && !strcmp(argv[1], "run")) { bytecode = input; input.data = NULL; }
+    int encrypted_input = vk_bytecode_is_encrypted(input.data, input.size) || (dot && !strcasecmp(dot, ".vebr"));
+    if (encrypted_input) {
+        if (!run_action) {
+            fprintf(stderr, ".vebr files can only be used with vk run.\n");
+            free(input.data);
+            return 1;
+        }
+        if (!key_file) {
+            fprintf(stderr, "Running encrypted bytecode requires --key-file KEYFILE.\n");
+            free(input.data);
+            return 1;
+        }
+        unsigned char key[VK_BYTECODE_KEYBYTES] = {0};
+        unsigned char *decrypted = NULL;
+        size_t decrypted_size = 0;
+        if (!vk_bytecode_read_key(key_file, key, message, sizeof(message))) {
+            fprintf(stderr, "%s\n", message);
+            free(input.data);
+            return 1;
+        }
+        int ok = vk_bytecode_decrypt(input.data, input.size, key, &decrypted, &decrypted_size,
+                message, sizeof(message));
+        vk_bytecode_clear(key, sizeof(key));
+        free(input.data);
+        input.data = NULL;
+        if (!ok) {
+            fprintf(stderr, "%s\n", message);
+            return 1;
+        }
+        bytecode.data = decrypted;
+        bytecode.size = decrypted_size;
+    } else if (key_file && !compile_action) {
+        fprintf(stderr, "--key-file is only used when running .vebr bytecode.\n");
+        free(input.data);
+        return 1;
+    } else if (dot && !strcasecmp(dot, ".vkb") && run_action) { bytecode = input; input.data = NULL; }
     else {
         if (!valid_utf8(input.data ? input.data : (const unsigned char *)"", input.size)) { fprintf(stderr, "Source must be UTF-8 text.\n"); return 1; }
         if (!compile_source((const char *)input.data, input.size, &bytecode, message, sizeof(message))) {
@@ -3057,10 +3126,35 @@ int main(int argc, char **argv) {
     }
     free(input.data);
     if (!strcmp(argv[1], "check")) { free(bytecode.data); puts("Syntax OK"); return 0; }
-    if (!strcmp(argv[1], "compile")) {
+    if (compile_action) {
+        unsigned char key[VK_BYTECODE_KEYBYTES] = {0};
+        unsigned char *encrypted = NULL;
+        size_t encrypted_size = 0;
+        const unsigned char *output_data = bytecode.data;
+        size_t output_size = bytecode.size;
+        if (encrypted_output) {
+            if (!vk_bytecode_read_key(key_file, key, message, sizeof(message))) {
+                fprintf(stderr, "%s\n", message);
+                free(bytecode.data);
+                return 1;
+            }
+            int encrypted_ok = vk_bytecode_encrypt(bytecode.data, bytecode.size, key, &encrypted,
+                    &encrypted_size, message, sizeof(message));
+            vk_bytecode_clear(key, sizeof(key));
+            if (!encrypted_ok) {
+                fprintf(stderr, "%s\n", message);
+                free(bytecode.data);
+                return 1;
+            }
+            output_data = encrypted;
+            output_size = encrypted_size;
+        }
         FILE *file = fopen(argv[3], "wb");
-        int ok = file && fwrite(bytecode.data, 1, bytecode.size, file) == bytecode.size && fclose(file) == 0;
+        int ok = file && fwrite(output_data, 1, output_size, file) == output_size;
+        if (file && fclose(file) != 0) ok = 0;
         if (!ok) perror(argv[3]);
+        vk_bytecode_clear(encrypted, encrypted_size);
+        free(encrypted);
         free(bytecode.data);
         return ok ? 0 : 1;
     }
@@ -3070,6 +3164,8 @@ int main(int argc, char **argv) {
     if (ok && output.size) fwrite(output.data, 1, output.size, stdout);
     if (!ok) fprintf(stderr, "%s\n", message);
     else if (ui_total) fprintf(stderr, "UI instructions require the Vektkove app.\n");
-    free(output.data); free(bytecode.data);
+    free(output.data);
+    if (encrypted_input) vk_bytecode_clear(bytecode.data, bytecode.size);
+    free(bytecode.data);
     return ok ? 0 : 1;
 }

@@ -7,17 +7,20 @@ LAUNCHER = VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher
 SODIUM = deps/sodium-mac
 AI_SRC = portable/vkai.c portable/vkjson.c portable/vkpy.c
 AI_DEPS = portable/vkai.h portable/vkpy.h third_party/cjson/cJSON.h third_party/cjson/cJSON.c third_party/cjson/LICENSE
+CRYPTO_SRC = portable/vkcrypto.c
+CRYPTO_DEPS = portable/vkcrypto.h
 all: $(APP) $(LAUNCHER) vk vkport
 
 $(SODIUM)/lib/libsodium.a:
 	portable/build-sodium.sh mac
 
 portable-test: vk $(SODIUM)/lib/libsodium.a
-	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -pthread -fsanitize=address,undefined -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(SODIUM)/lib/libsodium.a -lm -o /tmp/vkport-test
+	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -pthread -fsanitize=address,undefined -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(CRYPTO_SRC) $(SODIUM)/lib/libsodium.a -lm -o /tmp/vkport-test
 	portable/difftest.sh /tmp/vkport-test
 	python3 portable/fuzz.py /tmp/vkport-test 300 7
 	python3 portable/chat_test.py /tmp/vkport-test
 	node portable/archive_test.mjs /tmp/vkport-test
+	node portable/bytecode_encryption_test.mjs ./vk /tmp/vkport-test
 	node portable/game_state_test.mjs /tmp/vkport-test
 	sh portable/python_transpile_test.sh ./vk /tmp/vkport-test
 	/tmp/vkport-test compile examples/game2d.vk /tmp/vektkove-game2d-portable.vkb
@@ -50,18 +53,18 @@ $(LAUNCHER): VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) Vektk
 	cp third_party/cjson/LICENSE VektkoveLauncher.app/Contents/Resources/cJSON-LICENSE.txt
 	$(CC) $(CFLAGS) -DVEKTKOVE_LAUNCHER -framework Cocoa -framework AVFoundation -framework QuartzCore -framework UniformTypeIdentifiers -framework ModelIO VKEngine.m Vektkove.m $(AI_SRC) -o "$@"
 
-vk: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) vk.m Makefile
-	$(CC) $(CFLAGS) -framework Foundation VKEngine.m vk.m $(AI_SRC) -o "$@"
+vk: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) vk.m Makefile $(SODIUM)/lib/libsodium.a
+	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include -framework Foundation VKEngine.m vk.m $(AI_SRC) $(CRYPTO_SRC) $(SODIUM)/lib/libsodium.a -o "$@"
 
-vkport: portable/vkport.c portable/vkcodec.h $(AI_SRC) $(AI_DEPS) Makefile $(SODIUM)/lib/libsodium.a
-	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(SODIUM)/lib/libsodium.a -lm -o "$@"
+vkport: portable/vkport.c portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) Makefile $(SODIUM)/lib/libsodium.a
+	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(CRYPTO_SRC) $(SODIUM)/lib/libsodium.a -lm -o "$@"
 
 engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) engine_test.m Makefile
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 1.9.0"
-	@test "`./vkport --version`" = "Vektkove 1.9.0"
+	@test "`./vk --version`" = "Vektkove 1.9.1"
+	@test "`./vkport --version`" = "Vektkove 1.9.1"
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vkport run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vk run examples/collections.vk`" = "`printf '2\\npotion\\n100\\n1\\n1\\n{\"name\":\"Ada\",\"stats\":{\"health\":100,\"inventory\":[\"potion\",\"shield\"]}}\\n'`"
@@ -81,6 +84,7 @@ test: all engine_test
 	"$(LAUNCHER)" --self-test
 	./vk compile examples/hello.vk /tmp/vektkove-test.vkb
 	./vk run /tmp/vektkove-test.vkb
+	node portable/bytecode_encryption_test.mjs ./vk ./vkport
 	./vk check examples/hello.vk
 	./vkport check examples/hello.vk
 	./vk check examples/button_callbacks.vk
