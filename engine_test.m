@@ -108,9 +108,19 @@ int main(void) {
             NSString *header = [[VKEngine categoryForKeyword:base] isEqualToString:@"UI"] && ![base isEqualToString:@"import"] ? @"import ui\n" : @"";
             NSString *scopePrefix = [base isEqualToString:@"end_scope"] ? @"scope\n" : @"";
             NSString *scopeSuffix = [base isEqualToString:@"scope"] ? @"\nend_scope" : @"";
+            VKOpcode opcode = 0;
+            if ([@[@"function", @"fn"] containsObject:base]) opcode = VKFunction;
+            else if ([@[@"end_function", @"end_fn"] containsObject:base]) opcode = VKEndFunction;
+            else if ([@[@"call", @"invoke"] containsObject:base]) opcode = VKCall;
+            else if ([base isEqualToString:@"return"]) opcode = VKReturn;
+            if (opcode == VKFunction) scopeSuffix = @"\nend_function";
+            else if (opcode == VKEndFunction) scopePrefix = @"function target\n";
+            else if (opcode == VKReturn) { scopePrefix = @"function target\n"; scopeSuffix = @"\nend_function"; }
+            else if (opcode == VKCall) scopePrefix = @"function target\nend_function\n";
             BOOL matched = NO;
             for (NSUInteger count = 0; count <= 7; count++) {
-                NSString *arguments = [base isEqualToString:@"import"] ? @" ui" : [@" value" stringByPaddingToLength:count * 6 withString:@" value" startingAtIndex:0];
+                NSString *arguments = opcode == VKCall ? (count ? [@" result target" stringByAppendingString:[@" value" stringByPaddingToLength:count * 6 withString:@" value" startingAtIndex:0]] : @" result target") :
+                    [base isEqualToString:@"import"] ? @" ui" : [@" value" stringByPaddingToLength:count * 6 withString:@" value" startingAtIndex:0];
                 NSString *prefix = [header stringByAppendingString:scopePrefix];
                 NSData *original = [VKEngine compile:[prefix stringByAppendingFormat:@"%@%@%@", base, arguments, scopeSuffix] error:nil];
                 NSData *alias = [VKEngine compile:[prefix stringByAppendingFormat:@"%@%@%@", keyword, arguments, scopeSuffix] error:nil];
@@ -150,6 +160,15 @@ int main(void) {
         if ([VKEngine run:crossingScopeCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 180;
         NSData *outwardScopeCode = [VKEngine compile:@"scope\njump outside\nend_scope\nlabel outside" error:&error];
         if ([VKEngine run:outwardScopeCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 181;
+        if (!expect(@"function add left right\nadd left $right\nreturn $left\nend_function\ncall result add 2 3\nout $result", @"5\n")) return 183;
+        if (!expect(@"function factorial n\nset condition $n\nless condition 2\nif $condition base\nset previous $n\nsubtract previous 1\ncall partial factorial $previous\nmultiply partial $n\nreturn $partial\nlabel base\nreturn 1\nend_function\ncall result factorial 6\nout $result", @"720\n")) return 184;
+        if (!expect(@"set original 9\nfunction local_value input\nset input 4\nreturn $input\nend_function\ncall result local_value 2\nout $result\nout $original", @"4\n9\n")) return 185;
+        if ([VKEngine compile:@"return 1" error:&error] || ![error containsString:@"inside a function"]) return 186;
+        if ([VKEngine compile:@"function duplicate value value\nreturn $value\nend_function" error:&error] || ![error containsString:@"duplicate function parameter"]) return 187;
+        if ([VKEngine compile:@"call result absent 1" error:&error] || ![error containsString:@"Unknown function"]) return 188;
+        if ([VKEngine compile:@"function one value\nreturn $value\nend_function\ncall result one 1 2" error:&error] || ![error containsString:@"expects 1 argument"]) return 189;
+        if ([VKEngine compile:@"function outer\nfunction inner\nreturn 1\nend_function\nend_function" error:&error] || ![error containsString:@"nested"]) return 190;
+        if ([VKEngine compile:@"function open\nscope\nset local 1\nend_function\nend_scope" error:&error] || ![error containsString:@"end outside scopes"]) return 191;
         NSData *scopedCallbackCode = [VKEngine compile:@"import ui\nwindow \"Scoped callback\" 100 100\nui_button \"Button\" 0 0 10 10 \"\"\nui_id \"button\"\nui_onclick \"button\" clicked\nscope\nlabel clicked\nend_scope" error:&error];
         if ([VKEngine run:scopedCallbackCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 182;
         if (!expect(@"list items\nlist_append items 1\nlist_append items 2\nlist_set items 0 \"one\"\nlist_remove items 1\nmap stats\nmap_set stats \"health\" 100\nmap_set stats \"health\" 90\nset has_health $stats\ncontains has_health \"health\"\nmap_remove stats \"health\"\nempty stats\nout $items\nout $has_health\nout $stats", @"[\"one\"]\n1\n1\n")) return 165;

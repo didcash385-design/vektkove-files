@@ -1,12 +1,13 @@
 /* Portable Vektkove compiler and bytecode runner (no UI instructions).
  * Compiles .vk source to VK01 bytecode identical to the macOS engine and runs it.
- * Usage: vkport run file.vk|file.vkb | compile file.vk out.vkb | keywords-count
+ * Usage: vkport run file.vk|file.vkb | compile file.vk out.vkb | transpile-python file.py [out.vk]
  */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include <ctype.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <math.h>
 #include <stdint.h>
@@ -18,9 +19,10 @@
 #include <sodium.h>
 #include "vkcodec.h"
 #include "vkai.h"
+#include "vkpy.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.8.0"
+#define VK_VERSION "1.9.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -71,7 +73,8 @@ enum {
     OP_UIKEYMOVE3D, OP_UIVOXEL3D, OP_UIVOXELCONTROLS3D, OP_UIREMOVE3D, OP_UIFOLLOW3D, OP_UIANIMATE3D, OP_CLAMP, OP_NETPEERCOUNT,
     OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD, OP_UIONCLICK,
     OP_LIST, OP_LISTAPPEND, OP_LISTGET, OP_LISTSET, OP_LISTREMOVE, OP_LISTSLICE,
-    OP_ISLIST, OP_ISMAP, OP_MAP, OP_MAPSET, OP_MAPGET, OP_MAPREMOVE, OP_MAPHAS, OP_FORMAT, OP_SCOPE, OP_ENDSCOPE
+    OP_ISLIST, OP_ISMAP, OP_MAP, OP_MAPSET, OP_MAPGET, OP_MAPREMOVE, OP_MAPHAS, OP_FORMAT, OP_SCOPE, OP_ENDSCOPE,
+    OP_FUNCTION, OP_ENDFUNCTION, OP_CALL, OP_RETURN
 };
 
 typedef struct { const char *aliases; int opcode; int arity; } Definition;
@@ -159,7 +162,9 @@ static const Definition definitions[] = {
     {"is_list", OP_ISLIST, 1}, {"is_map", OP_ISMAP, 1},
     {"map map_create create_map", OP_MAP, 1}, {"map_set set_map", OP_MAPSET, 3},
     {"map_get get_map", OP_MAPGET, 3}, {"map_remove remove_map", OP_MAPREMOVE, 2},
-    {"map_has has_map_key", OP_MAPHAS, 3}, {"scope", OP_SCOPE, 0}, {"end_scope", OP_ENDSCOPE, 0}
+    {"map_has has_map_key", OP_MAPHAS, 3}, {"scope", OP_SCOPE, 0}, {"end_scope", OP_ENDSCOPE, 0},
+    {"function fn", OP_FUNCTION, -1}, {"end_function end_fn", OP_ENDFUNCTION, 0},
+    {"call invoke", OP_CALL, -2}, {"return", OP_RETURN, 1}
 };
 #define DEFINITION_COUNT (sizeof(definitions) / sizeof(definitions[0]))
 
@@ -254,17 +259,38 @@ static void free_tokens(char **tokens, size_t count) {
     free(tokens);
 }
 
+static int valid_name(const char *name);
+static char *copy_text(const char *text, size_t length);
+
+typedef struct { char *name; size_t arity, line; } FunctionSignature;
+typedef struct { char *name; size_t arity, line; } FunctionCall;
+
+static void free_compile_functions(FunctionSignature *functions, size_t function_count,
+        FunctionCall *calls, size_t call_count, char *active_function) {
+    for (size_t index = 0; index < function_count; index++) free(functions[index].name);
+    for (size_t index = 0; index < call_count; index++) free(calls[index].name);
+    free(functions);
+    free(calls);
+    free(active_function);
+}
+
 static int compile_source(const char *source, size_t length, Buffer *out, char *message, size_t message_size) {
     out->size = 0;
     buffer_append(out, "VK01", 4);
     size_t line_start = 0, line_number = 1, scope_depth = 0;
     int imported_ui = 0, saw_ui = 0, declared_role = 0, saw_instruction = 0;
+    FunctionSignature *functions = NULL;
+    size_t function_count = 0;
+    FunctionCall *calls = NULL;
+    size_t call_count = 0;
+    char *active_function = NULL;
     for (size_t index = 0; index <= length; index++) {
         if (index < length && source[index] != '\n' && source[index] != '\r') continue;
         size_t line_length = index - line_start;
         char **tokens = NULL; size_t count = 0; const char *problem = NULL;
         if (!tokenize(source + line_start, line_length, &tokens, &count, &problem)) {
             snprintf(message, message_size, "Line %zu: %s", line_number, problem);
+            free_compile_functions(functions, function_count, calls, call_count, active_function);
             return 0;
         }
         if (count) {
@@ -276,12 +302,109 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 count - 1 + (command.literal ? 1u : 0u) > UINT8_MAX) {
                 snprintf(message, message_size, "Line %zu: Unknown command or wrong number of operands.", line_number);
                 free_tokens(tokens, count);
+                free_compile_functions(functions, function_count, calls, call_count, active_function);
                 return 0;
+            }
+            if (command.opcode == OP_FUNCTION) {
+                if (active_function) {
+                    snprintf(message, message_size, "Line %zu: Functions cannot be nested.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                if (scope_depth || !valid_name(tokens[1])) {
+                    snprintf(message, message_size, "Line %zu: A function needs a valid name and must begin outside a scope.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                for (size_t existing = 0; existing < function_count; existing++) {
+                    if (!strcmp(functions[existing].name, tokens[1])) {
+                        snprintf(message, message_size, "Line %zu: Function %s is already defined.", line_number, tokens[1]);
+                        free_tokens(tokens, count);
+                        free_compile_functions(functions, function_count, calls, call_count, active_function);
+                        return 0;
+                    }
+                }
+                for (size_t parameter = 2; parameter < count; parameter++) {
+                    if (!valid_name(tokens[parameter])) {
+                        snprintf(message, message_size, "Line %zu: Invalid function parameter %s.", line_number, tokens[parameter]);
+                        free_tokens(tokens, count);
+                        free_compile_functions(functions, function_count, calls, call_count, active_function);
+                        return 0;
+                    }
+                    for (size_t previous = 2; previous < parameter; previous++) {
+                        if (!strcmp(tokens[previous], tokens[parameter])) {
+                            snprintf(message, message_size, "Line %zu: Duplicate function parameter %s.", line_number, tokens[parameter]);
+                            free_tokens(tokens, count);
+                            free_compile_functions(functions, function_count, calls, call_count, active_function);
+                            return 0;
+                        }
+                    }
+                }
+                FunctionSignature *grown = realloc(functions, (function_count + 1) * sizeof(*functions));
+                if (!grown) {
+                    snprintf(message, message_size, "Out of memory.");
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                functions = grown;
+                functions[function_count].name = copy_text(tokens[1], strlen(tokens[1]));
+                functions[function_count].arity = count - 2;
+                functions[function_count].line = line_number;
+                if (!functions[function_count].name || !(active_function = copy_text(tokens[1], strlen(tokens[1])))) {
+                    snprintf(message, message_size, "Out of memory.");
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count + 1, calls, call_count, active_function);
+                    return 0;
+                }
+                function_count++;
+            } else if (command.opcode == OP_ENDFUNCTION) {
+                if (!active_function || scope_depth) {
+                    snprintf(message, message_size, "Line %zu: end_function has no matching function or an open scope.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                free(active_function);
+                active_function = NULL;
+            } else if (command.opcode == OP_RETURN && !active_function) {
+                snprintf(message, message_size, "Line %zu: return must be inside a function.", line_number);
+                free_tokens(tokens, count);
+                free_compile_functions(functions, function_count, calls, call_count, active_function);
+                return 0;
+            } else if (command.opcode == OP_CALL) {
+                if (!valid_name(tokens[1]) || !valid_name(tokens[2])) {
+                    snprintf(message, message_size, "Line %zu: call needs a result variable and function name.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                FunctionCall *grown = realloc(calls, (call_count + 1) * sizeof(*calls));
+                if (!grown) {
+                    snprintf(message, message_size, "Out of memory.");
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                calls = grown;
+                calls[call_count].name = copy_text(tokens[2], strlen(tokens[2]));
+                calls[call_count].arity = count - 3;
+                calls[call_count].line = line_number;
+                if (!calls[call_count].name) {
+                    snprintf(message, message_size, "Out of memory.");
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count + 1, active_function);
+                    return 0;
+                }
+                call_count++;
             }
             if (command.opcode == OP_ENDSCOPE) {
                 if (!scope_depth) {
                     snprintf(message, message_size, "Line %zu: end_scope has no matching scope.", line_number);
                     free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
                     return 0;
                 }
                 scope_depth--;
@@ -295,7 +418,7 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 else if (imported_ui) snprintf(message, message_size, "Line %zu: UI is already imported.", line_number);
                 else if (saw_ui) snprintf(message, message_size, "Line %zu: import ui must come before UI instructions.", line_number);
                 else imported_ui = 1;
-                if (message[0]) { free_tokens(tokens, count); return 0; }
+                if (message[0]) { free_tokens(tokens, count); free_compile_functions(functions, function_count, calls, call_count, active_function); return 0; }
             } else if ((command.opcode >= OP_WINDOW && command.opcode <= OP_UIINPUT) ||
                        (command.opcode >= OP_UICOLOR && command.opcode <= OP_UIAUTOTURN) ||
                        command.opcode == OP_UIID || command.opcode == OP_UIBIND || command.opcode == OP_UIONCLICK ||
@@ -306,6 +429,7 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 if (!imported_ui) {
                     snprintf(message, message_size, "Line %zu: Add import ui before using UI instructions.", line_number);
                     free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
                     return 0;
                 }
             }
@@ -320,7 +444,28 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
         line_start = index + 1;
         line_number++;
     }
-    if (scope_depth) { snprintf(message, message_size, "scope is missing end_scope."); return 0; }
+    if (scope_depth) { snprintf(message, message_size, "scope is missing end_scope."); free_compile_functions(functions, function_count, calls, call_count, active_function); return 0; }
+    if (active_function) {
+        snprintf(message, message_size, "Function %s is missing end_function.", active_function);
+        free_compile_functions(functions, function_count, calls, call_count, active_function);
+        return 0;
+    }
+    for (size_t call = 0; call < call_count; call++) {
+        size_t target = 0;
+        while (target < function_count && strcmp(functions[target].name, calls[call].name)) target++;
+        if (target == function_count) {
+            snprintf(message, message_size, "Line %zu: Unknown function %s.", calls[call].line, calls[call].name);
+            free_compile_functions(functions, function_count, calls, call_count, active_function);
+            return 0;
+        }
+        if (functions[target].arity != calls[call].arity) {
+            snprintf(message, message_size, "Line %zu: Function %s expects %zu argument(s), got %zu.",
+                    calls[call].line, calls[call].name, functions[target].arity, calls[call].arity);
+            free_compile_functions(functions, function_count, calls, call_count, active_function);
+            return 0;
+        }
+    }
+    free_compile_functions(functions, function_count, calls, call_count, active_function);
     return 1;
 }
 
@@ -329,6 +474,20 @@ typedef struct { int is_number; double number; char *text; int is_list; int is_m
 typedef struct { char *name; Value value; } Variable;
 typedef struct { int opcode; size_t count; char **operands; } Instruction;
 typedef struct { Variable *items; size_t count; } Variables;
+typedef struct { const char *name; size_t start, end, arity; } RuntimeFunction;
+typedef struct {
+    size_t return_index;
+    char *result_name;
+    Variables caller_variables;
+    Variables *caller_scope_stack;
+    size_t caller_scope_depth, caller_scope_capacity;
+} FunctionFrame;
+
+static size_t runtime_function_at(const RuntimeFunction *functions, size_t count, size_t instruction) {
+    for (size_t index = 0; index < count; index++)
+        if (instruction >= functions[index].start && instruction <= functions[index].end) return index;
+    return SIZE_MAX;
+}
 
 static void value_clear(Value *value) { free(value->text); value->text = NULL; value->is_number = 0; value->is_list = 0; value->is_map = 0; }
 static char *copy_text(const char *text, size_t length) {
@@ -716,6 +875,11 @@ static int variables_copy(const Variables *source, Variables *target) {
     return 1;
 }
 
+static void clear_scope_stack(Variables *scope_stack, size_t depth) {
+    for (size_t index = 0; index < depth; index++) variables_clear(&scope_stack[index]);
+    free(scope_stack);
+}
+
 static int save_game_state(const Variables *variables, const char *path, char *message, size_t size) {
     if (!path || !*path) { snprintf(message, size, "save needs a nonempty file path."); return 0; }
     cJSON *root = cJSON_CreateObject();
@@ -1025,7 +1189,7 @@ static void release_instructions(Instruction *instructions, size_t count) {
 
 static int arity_of(int opcode) {
     for (size_t i = 0; i < DEFINITION_COUNT; i++) if (definitions[i].opcode == opcode) return definitions[i].arity;
-    return -1;
+    return INT_MIN;
 }
 
 static int decode(const unsigned char *data, size_t length, Instruction **result, size_t *count_out, char *message, size_t size) {
@@ -1052,7 +1216,7 @@ static int decode(const unsigned char *data, size_t length, Instruction **result
             position += operand_length;
         }
         int expected = arity_of(opcode);
-        if (expected == -1 || !arity_matches(operands, expected)) { snprintf(message, size, "Invalid instruction."); goto fail; }
+        if (expected == INT_MIN || !arity_matches(operands, expected)) { snprintf(message, size, "Invalid instruction."); goto fail; }
     }
     *result = list; *count_out = count;
     return 1;
@@ -1243,8 +1407,68 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
     for (size_t client = 0; client < 16; client++) network_clients[client] = VK_INVALID_SOCKET;
     message[0] = '\0';
     if (!decode(data, length, &code, &count, message, size)) return 0;
+    RuntimeFunction *functions = calloc(count ? count : 1, sizeof(*functions));
+    size_t function_count = 0, active_function = SIZE_MAX;
+    if (!functions) { release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
+    for (size_t i = 0; i < count; i++) {
+        int op = code[i].opcode;
+        if (op == OP_FUNCTION) {
+            if (active_function != SIZE_MAX || !code[i].count || !valid_name(code[i].operands[0])) {
+                snprintf(message, size, "Invalid or nested function definition.");
+                free(functions); release_instructions(code, count); return 0;
+            }
+            for (size_t parameter = 1; parameter < code[i].count; parameter++) {
+                if (!valid_name(code[i].operands[parameter])) {
+                    snprintf(message, size, "Invalid function parameter.");
+                    free(functions); release_instructions(code, count); return 0;
+                }
+                for (size_t previous = 1; previous < parameter; previous++) {
+                    if (!strcmp(code[i].operands[previous], code[i].operands[parameter])) {
+                        snprintf(message, size, "Duplicate function parameter.");
+                        free(functions); release_instructions(code, count); return 0;
+                    }
+                }
+            }
+            for (size_t existing = 0; existing < function_count; existing++) {
+                if (!strcmp(functions[existing].name, code[i].operands[0])) {
+                    snprintf(message, size, "Duplicate function definition.");
+                    free(functions); release_instructions(code, count); return 0;
+                }
+            }
+            active_function = function_count;
+            functions[function_count++] = (RuntimeFunction){code[i].operands[0], i, SIZE_MAX, code[i].count - 1};
+        } else if (op == OP_ENDFUNCTION) {
+            if (active_function == SIZE_MAX) {
+                snprintf(message, size, "end_function has no matching function.");
+                free(functions); release_instructions(code, count); return 0;
+            }
+            functions[active_function].end = i;
+            active_function = SIZE_MAX;
+        } else if (op == OP_RETURN && active_function == SIZE_MAX) {
+            snprintf(message, size, "return must be inside a function.");
+            free(functions); release_instructions(code, count); return 0;
+        }
+    }
+    if (active_function != SIZE_MAX) {
+        snprintf(message, size, "Function %s is missing end_function.", functions[active_function].name);
+        free(functions); release_instructions(code, count); return 0;
+    }
+    for (size_t i = 0; i < count; i++) if (code[i].opcode == OP_CALL) {
+        const char *name = code[i].operands[1];
+        size_t target = 0;
+        while (target < function_count && strcmp(functions[target].name, name)) target++;
+        if (target == function_count) {
+            snprintf(message, size, "Unknown function %s.", name);
+            free(functions); release_instructions(code, count); return 0;
+        }
+        if (functions[target].arity != code[i].count - 2) {
+            snprintf(message, size, "Function %s expects %zu argument(s), got %zu.",
+                    name, functions[target].arity, code[i].count - 2);
+            free(functions); release_instructions(code, count); return 0;
+        }
+    }
     size_t *scope_depths = calloc(count ? count : 1, sizeof(*scope_depths));
-    if (!scope_depths) { release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
+    if (!scope_depths) { free(functions); release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
     size_t lexical_scope_depth = 0;
     for (size_t i = 0; i < count; i++) {
         scope_depths[i] = lexical_scope_depth;
@@ -1252,18 +1476,24 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         if (code[i].opcode == OP_ENDSCOPE) {
             if (!lexical_scope_depth) {
                 snprintf(message, size, "end_scope has no matching scope.");
-                free(scope_depths); release_instructions(code, count); return 0;
+                free(scope_depths); free(functions); release_instructions(code, count); return 0;
             }
             lexical_scope_depth--;
         }
     }
     if (lexical_scope_depth) {
         snprintf(message, size, "scope is missing end_scope.");
-        free(scope_depths); release_instructions(code, count); return 0;
+        free(scope_depths); free(functions); release_instructions(code, count); return 0;
+    }
+    for (size_t function = 0; function < function_count; function++) {
+        if (scope_depths[functions[function].start] || scope_depths[functions[function].end]) {
+            snprintf(message, size, "Functions must begin and end outside scopes.");
+            free(scope_depths); free(functions); release_instructions(code, count); return 0;
+        }
     }
     /* collect labels; duplicates are errors */
     for (size_t i = 0; i < count; i++) if (code[i].opcode == OP_LABEL)
-        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); free(scope_depths); release_instructions(code, count); return 0; }
+        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); free(scope_depths); free(functions); release_instructions(code, count); return 0; }
     for (size_t i = 0; i < count; i++) {
         int op = code[i].opcode;
         if (op != OP_JUMP && op != OP_IF && op != OP_UNLESS && op != OP_UIONCLICK) continue;
@@ -1272,19 +1502,116 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         for (size_t j = 0; j < count; j++)
             if (code[j].opcode == OP_LABEL && !strcmp(code[j].operands[0], target)) { destination = j; break; }
         if (destination < count && ((op == OP_UIONCLICK && scope_depths[destination] != 0) ||
-                (op != OP_UIONCLICK && scope_depths[i] != scope_depths[destination]))) {
+                (op != OP_UIONCLICK && scope_depths[i] != scope_depths[destination]) ||
+                runtime_function_at(functions, function_count, i) != runtime_function_at(functions, function_count, destination))) {
             snprintf(message, size, "Control-flow target crosses a scope boundary.");
-            free(scope_depths); release_instructions(code, count); return 0;
+            free(scope_depths); free(functions); release_instructions(code, count); return 0;
         }
     }
     Variables variables = {NULL, 0};
     Variables *scope_stack = NULL; size_t scope_depth = 0, scope_capacity = 0;
+    FunctionFrame *frames = NULL; size_t frame_count = 0, frame_capacity = 0;
     VKAIContext ai_context;
     vk_ai_init(&ai_context);
     int ok = 0;
     for (size_t index = 0; index < count; index++) {
         Instruction *ins = &code[index];
         int op = ins->opcode;
+        if (op == OP_FUNCTION) {
+            size_t function = 0;
+            while (function < function_count && functions[function].start != index) function++;
+            if (function == function_count) { snprintf(message, size, "Invalid function definition."); goto done; }
+            index = functions[function].end;
+            continue;
+        }
+        if (op == OP_CALL) {
+            if (frame_count >= 1024) { snprintf(message, size, "Maximum function call depth exceeded."); goto done; }
+            if (!valid_name(ins->operands[0])) { snprintf(message, size, "Invalid function result variable."); goto done; }
+            size_t function = 0;
+            while (function < function_count && strcmp(functions[function].name, ins->operands[1])) function++;
+            if (function == function_count) { snprintf(message, size, "Unknown function %s.", ins->operands[1]); goto done; }
+            size_t argument_count = ins->count - 2;
+            Value *arguments = calloc(argument_count ? argument_count : 1, sizeof(*arguments));
+            if (!arguments) { snprintf(message, size, "Out of memory."); goto done; }
+            int good = 1;
+            for (size_t argument = 0; argument < argument_count; argument++) {
+                if (!resolve(ins->operands[argument + 2], &variables, &arguments[argument], message, size)) {
+                    good = 0;
+                    break;
+                }
+            }
+            if (!good) {
+                for (size_t argument = 0; argument < argument_count; argument++) value_clear(&arguments[argument]);
+                free(arguments);
+                goto done;
+            }
+            if (frame_count == frame_capacity) {
+                size_t capacity = frame_capacity ? frame_capacity * 2 : 8;
+                FunctionFrame *grown = realloc(frames, capacity * sizeof(*frames));
+                if (!grown) {
+                    for (size_t argument = 0; argument < argument_count; argument++) value_clear(&arguments[argument]);
+                    free(arguments);
+                    snprintf(message, size, "Out of memory.");
+                    goto done;
+                }
+                frames = grown;
+                frame_capacity = capacity;
+            }
+            char *result_name = copy_text(ins->operands[0], strlen(ins->operands[0]));
+            if (!result_name) {
+                for (size_t argument = 0; argument < argument_count; argument++) value_clear(&arguments[argument]);
+                free(arguments);
+                snprintf(message, size, "Out of memory.");
+                goto done;
+            }
+            FunctionFrame frame = {0};
+            frame.return_index = index;
+            frame.result_name = result_name;
+            frame.caller_variables = variables;
+            frame.caller_scope_stack = scope_stack;
+            frame.caller_scope_depth = scope_depth;
+            frame.caller_scope_capacity = scope_capacity;
+            frames[frame_count++] = frame;
+            memset(&variables, 0, sizeof(variables));
+            scope_stack = NULL; scope_depth = 0; scope_capacity = 0;
+            for (size_t argument = 0; argument < argument_count; argument++) {
+                Value value = arguments[argument];
+                memset(&arguments[argument], 0, sizeof(arguments[argument]));
+                if (!assign(&variables, code[functions[function].start].operands[argument + 1], &value)) {
+                    value_clear(&value);
+                    good = 0;
+                    break;
+                }
+            }
+            for (size_t argument = 0; argument < argument_count; argument++) value_clear(&arguments[argument]);
+            free(arguments);
+            if (!good) { snprintf(message, size, "Out of memory."); goto done; }
+            index = functions[function].start;
+            continue;
+        }
+        if (op == OP_RETURN || op == OP_ENDFUNCTION) {
+            if (!frame_count) { snprintf(message, size, "Function return has no active call."); goto done; }
+            Value returned = {0};
+            if (op == OP_RETURN && !resolve(ins->operands[0], &variables, &returned, message, size)) goto done;
+            if (op == OP_ENDFUNCTION) {
+                returned.text = copy_text("", 0);
+                if (!returned.text) { snprintf(message, size, "Out of memory."); goto done; }
+            }
+            clear_scope_stack(scope_stack, scope_depth);
+            scope_stack = NULL; scope_depth = 0; scope_capacity = 0;
+            variables_clear(&variables);
+            FunctionFrame frame = frames[--frame_count];
+            variables = frame.caller_variables;
+            scope_stack = frame.caller_scope_stack;
+            scope_depth = frame.caller_scope_depth;
+            scope_capacity = frame.caller_scope_capacity;
+            size_t return_index = frame.return_index;
+            int assigned = assign(&variables, frame.result_name, &returned);
+            free(frame.result_name);
+            if (!assigned) { value_clear(&returned); snprintf(message, size, "Out of memory."); goto done; }
+            index = return_index;
+            continue;
+        }
         if (op == OP_SCOPE) {
             if (scope_depth == scope_capacity) {
                 size_t capacity = scope_capacity ? scope_capacity * 2 : 4;
@@ -2172,10 +2499,15 @@ done:
     free(ui_ids);
     free(ui_id_types);
     free(ui_id_callbacks);
-    for (size_t i = 0; i < variables.count; i++) { free(variables.items[i].name); value_clear(&variables.items[i].value); }
-    free(variables.items);
-    for (size_t i = 0; i < scope_depth; i++) variables_clear(&scope_stack[i]);
-    free(scope_stack);
+    variables_clear(&variables);
+    clear_scope_stack(scope_stack, scope_depth);
+    for (size_t frame = 0; frame < frame_count; frame++) {
+        variables_clear(&frames[frame].caller_variables);
+        clear_scope_stack(frames[frame].caller_scope_stack, frames[frame].caller_scope_depth);
+        free(frames[frame].result_name);
+    }
+    free(frames);
+    free(functions);
     free(scope_depths);
     release_instructions(code, count);
     return ok;
@@ -2648,7 +2980,43 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\n/createai stores local training text or manual code in ~/.vektkove/local-ai. FORMAT is a codec or a chain such as zstd+base64. UI instructions are validated but require the macOS app to display.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\ntranspile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+        return 0;
+    }
+    if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "transpile-python")) {
+        Buffer python = {0};
+        if (!read_file(argv[2], &python)) return 1;
+        if (!valid_utf8(python.data, python.size) || (python.size && memchr(python.data, '\0', python.size))) {
+            free(python.data);
+            fprintf(stderr, "Python source must be UTF-8 text without NUL characters.\n");
+            return 1;
+        }
+        char *generated = NULL;
+        size_t generated_length = 0;
+        char message[512] = "";
+        int translated = vkpy_transpile((const char *)python.data, python.size, &generated,
+                &generated_length, message, sizeof(message));
+        free(python.data);
+        if (!translated) { fprintf(stderr, "%s\n", message); return 1; }
+        Buffer validation = {0};
+        if (!compile_source(generated, generated_length, &validation, message, sizeof(message))) {
+            free(validation.data);
+            free(generated);
+            fprintf(stderr, "%s\n", message);
+            return 1;
+        }
+        free(validation.data);
+        int written = 1;
+        if (argc == 4) {
+            FILE *file = fopen(argv[3], "wb");
+            if (!file) { perror(argv[3]); written = 0; }
+            else {
+                written = fwrite(generated, 1, generated_length, file) == generated_length;
+                if (fclose(file) != 0) written = 0;
+            }
+        } else if (generated_length && fwrite(generated, 1, generated_length, stdout) != generated_length) written = 0;
+        free(generated);
+        if (!written) { fprintf(stderr, "Could not write translated Vektkove source.\n"); return 1; }
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "formats")) { puts(vkc_format_list()); return 0; }
@@ -2666,7 +3034,7 @@ int main(int argc, char **argv) {
         printf("%zu\n", base);
         return 0;
     }
-    if ((argc != 3 || (strcmp(argv[1], "run") && strcmp(argv[1], "check") && strcmp(argv[1], "ast") && strcmp(argv[1], "score"))) && (argc != 4 || strcmp(argv[1], "compile"))) { fprintf(stderr, "Usage: vkport run file.vk|file.vkb | vkport compile file.vk out.vkb | vkport check file.vk | vkport ast file.vk | vkport score file.vk | vkport keyword-count\n"); return 1; }
+    if ((argc != 3 || (strcmp(argv[1], "run") && strcmp(argv[1], "check") && strcmp(argv[1], "ast") && strcmp(argv[1], "score"))) && (argc != 4 || strcmp(argv[1], "compile"))) { fprintf(stderr, "Usage: vkport run file.vk|file.vkb | vkport compile file.vk out.vkb | vkport check file.vk | vkport ast file.vk | vkport score file.vk | vkport transpile-python file.py [out.vk] | vkport keyword-count\n"); return 1; }
     Buffer input = {0}; char message[512] = "";
     if (!read_file(argv[2], &input)) return 1;
     Buffer bytecode = {0};

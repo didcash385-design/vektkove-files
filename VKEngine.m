@@ -307,7 +307,11 @@ static NSDictionary *commandTable(void) {
             @[@(VKMapRemove), @2, @"map_remove remove_map"],
             @[@(VKMapHas), @3, @"map_has has_map_key"],
             @[@(VKScope), @0, @"scope"],
-            @[@(VKEndScope), @0, @"end_scope"]
+            @[@(VKEndScope), @0, @"end_scope"],
+            @[@(VKFunction), @(-1), @"function fn"],
+            @[@(VKEndFunction), @0, @"end_function end_fn"],
+            @[@(VKCall), @(-2), @"call invoke"],
+            @[@(VKReturn), @1, @"return"]
         ];
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         for (NSArray *definition in definitions) {
@@ -609,6 +613,15 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
     return YES;
 }
 
+static NSNumber *VKFunctionOwnerAtIndex(NSDictionary<NSString *, NSDictionary *> *functions, NSUInteger instructionIndex) {
+    for (NSDictionary *function in functions.allValues) {
+        NSUInteger start = [function[@"start"] unsignedIntegerValue];
+        NSUInteger end = [function[@"end"] unsignedIntegerValue];
+        if (instructionIndex >= start && instructionIndex <= end) return function[@"start"];
+    }
+    return nil;
+}
+
 @interface VKEngine (CallbackExecution)
 + (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables startLabel:(NSString *)startLabel error:(NSString **)error;
 @end
@@ -641,6 +654,10 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
             @(VKFormat): @"name template - Replace {name} placeholders with variable values; use {{ and }} for literal braces.",
             @(VKScope): @"none - Begin a local variable scope.",
             @(VKEndScope): @"none - Restore the values from before the matching scope.",
+            @(VKFunction): @"name parameter... - Define a reusable function with local variables.",
+            @(VKEndFunction): @"none - End the current function definition.",
+            @(VKCall): @"result name argument... - Call a function and store its returned value.",
+            @(VKReturn): @"value - Return a value from the current function.",
             @(VKUpper): @"name - Convert the value to uppercase text.",
             @(VKLower): @"name - Convert the value to lowercase text.", @(VKLength): @"name - Replace the value with its UTF-16 text length.",
             @(VKEqual): @"name value - Store 1 when the values are equal, otherwise 0.", @(VKNotEqual): @"name value - Store 1 when the values differ, otherwise 0.",
@@ -810,6 +827,9 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
     NSMutableArray<NSString *> *problems = [NSMutableArray array];
     BOOL importedUI = NO, sawUI = NO, declaredScriptRole = NO, sawInstruction = NO;
     NSUInteger scopeDepth = 0;
+    NSMutableDictionary<NSString *, NSNumber *> *functionArities = [NSMutableDictionary dictionary];
+    NSMutableArray<NSArray *> *functionCalls = [NSMutableArray array];
+    NSString *activeFunction = nil;
     for (NSUInteger index = 0; index < lines.count; index++) {
         NSString *tokenError = nil;
         NSArray *tokens = tokenize(lines[index], &tokenError);
@@ -822,6 +842,31 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
             continue;
         }
         VKOpcode currentOpcode = [command[0] unsignedCharValue];
+        if (currentOpcode == VKFunction) {
+            NSString *name = tokens[1];
+            if (activeFunction) [problems addObject:[NSString stringWithFormat:@"Line %lu: Functions cannot be nested.", (unsigned long)index + 1]];
+            if (scopeDepth) [problems addObject:[NSString stringWithFormat:@"Line %lu: A function cannot begin inside a scope.", (unsigned long)index + 1]];
+            if (!VKValidStateVariableName(name)) [problems addObject:[NSString stringWithFormat:@"Line %lu: Invalid function name %@.", (unsigned long)index + 1, name]];
+            if (functionArities[name]) [problems addObject:[NSString stringWithFormat:@"Line %lu: Function %@ is already defined.", (unsigned long)index + 1, name]];
+            NSMutableSet<NSString *> *parameters = [NSMutableSet set];
+            for (NSUInteger parameter = 2; parameter < tokens.count; parameter++) {
+                NSString *parameterName = tokens[parameter];
+                if (!VKValidStateVariableName(parameterName) || [parameters containsObject:parameterName])
+                    [problems addObject:[NSString stringWithFormat:@"Line %lu: Invalid or duplicate function parameter %@.", (unsigned long)index + 1, parameterName]];
+                [parameters addObject:parameterName];
+            }
+            functionArities[name] = @(tokens.count - 2);
+            activeFunction = name;
+        } else if (currentOpcode == VKEndFunction) {
+            if (!activeFunction) [problems addObject:[NSString stringWithFormat:@"Line %lu: end_function has no matching function.", (unsigned long)index + 1]];
+            if (scopeDepth) [problems addObject:[NSString stringWithFormat:@"Line %lu: Functions must end outside scopes.", (unsigned long)index + 1]];
+            activeFunction = nil;
+        } else if (currentOpcode == VKReturn && !activeFunction) {
+            [problems addObject:[NSString stringWithFormat:@"Line %lu: return must be inside a function.", (unsigned long)index + 1]];
+        } else if (currentOpcode == VKCall) {
+            if (!VKValidStateVariableName(tokens[1])) [problems addObject:[NSString stringWithFormat:@"Line %lu: Invalid function result variable %@.", (unsigned long)index + 1, tokens[1]]];
+            [functionCalls addObject:@[tokens[2], @(tokens.count - 3), @(index + 1)]];
+        }
         if (currentOpcode == VKEndScope) {
             if (!scopeDepth) [problems addObject:[NSString stringWithFormat:@"Line %lu: end_scope has no matching scope.", (unsigned long)index + 1]];
             else scopeDepth--;
@@ -847,6 +892,13 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
         if (currentOpcode == VKScope) scopeDepth++;
     }
     if (scopeDepth) [problems addObject:@"scope is missing end_scope."];
+    if (activeFunction) [problems addObject:[NSString stringWithFormat:@"Function %@ is missing end_function.", activeFunction]];
+    for (NSArray *call in functionCalls) {
+        NSNumber *arity = functionArities[call[0]];
+        if (!arity) [problems addObject:[NSString stringWithFormat:@"Line %@: Unknown function %@.", call[2], call[0]]];
+        else if (arity.unsignedIntegerValue != [call[1] unsignedIntegerValue])
+            [problems addObject:[NSString stringWithFormat:@"Line %@: Function %@ expects %@ argument(s), got %@.", call[2], call[0], arity, call[1]]];
+    }
     if (problems.count) { if (error) *error = [problems componentsJoinedByString:@"\n"]; return nil; }
     return bytecode;
 }
@@ -860,7 +912,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         (opcode >= VKWindow && opcode <= VKUIInput) || (opcode >= VKUIColor && opcode <= VKUIAutoTurn) ||
         opcode == VKImport || opcode == VKUIID || opcode == VKUIBind || opcode == VKUIOnClick || (opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs2DGameInstruction(opcode) ||
         opcode == VKTerminalRun || opcode == VKTerminalEcho || opcode == VKTerminalKeywords || opcode == VKCite || opcode == VKCodecList ||
-        opcode == VKScope || opcode == VKEndScope ||
+        opcode == VKScope || opcode == VKEndScope || opcode == VKFunction || opcode == VKEndFunction || opcode == VKReturn ||
         opcode == VKAIConfigure || opcode == VKTrain || opcode == VKAIClear ||
         opcode == VKServerScript || opcode == VKLocalScript || (opcode >= VKNetListen && opcode <= VKNetBroadcast) ||
         opcode == VKUIGravity2D || opcode == VKUIFrame2D || opcode == VKUIEndFrame2D ||
@@ -992,7 +1044,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
         if (!noName) {
             NSString *name = tokens[1];
-            BOOL declaresName = opcode == VKText || opcode == VKSet || opcode == VKFormat || opcode == VKAIAsk || opcode == VKNetPeerCount ||
+            BOOL declaresName = opcode == VKText || opcode == VKSet || opcode == VKFormat || opcode == VKAIAsk || opcode == VKNetPeerCount || opcode == VKCall ||
                 opcode == VKList || opcode == VKMap || opcode == VKListGet || opcode == VKListSlice || opcode == VKMapGet || opcode == VKMapHas;
             if (declaresName && !definitions[name]) definitions[name] = @(number);
             if (!declaresName) [reads addObject:name];
@@ -1118,6 +1170,57 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
         [instructions addObject:@[@(opcode), operands]];
     }
+    NSMutableDictionary<NSString *, NSMutableDictionary *> *functions = [NSMutableDictionary dictionary];
+    NSString *activeFunction = nil;
+    for (NSUInteger index = 0; index < instructions.count; index++) {
+        VKOpcode opcode = [instructions[index][0] unsignedCharValue];
+        NSArray *operands = instructions[index][1];
+        if (opcode == VKFunction) {
+            NSString *name = operands[0];
+            if (activeFunction || !VKValidStateVariableName(name) || functions[name]) {
+                if (error) *error = @"Invalid, nested, or duplicate function definition.";
+                return nil;
+            }
+            NSMutableSet<NSString *> *parameters = [NSMutableSet set];
+            for (NSUInteger parameter = 1; parameter < operands.count; parameter++) {
+                NSString *parameterName = operands[parameter];
+                if (!VKValidStateVariableName(parameterName) || [parameters containsObject:parameterName]) {
+                    if (error) *error = [NSString stringWithFormat:@"Invalid or duplicate function parameter %@.", parameterName];
+                    return nil;
+                }
+                [parameters addObject:parameterName];
+            }
+            functions[name] = [@{@"start": @(index), @"end": @(NSNotFound), @"arity": @(operands.count - 1)} mutableCopy];
+            activeFunction = name;
+        } else if (opcode == VKEndFunction) {
+            if (!activeFunction) { if (error) *error = @"end_function has no matching function."; return nil; }
+            functions[activeFunction][@"end"] = @(index);
+            activeFunction = nil;
+        } else if (opcode == VKReturn && !activeFunction) {
+            if (error) *error = @"return must be inside a function.";
+            return nil;
+        }
+    }
+    if (activeFunction) {
+        if (error) *error = [NSString stringWithFormat:@"Function %@ is missing end_function.", activeFunction];
+        return nil;
+    }
+    for (NSArray *instruction in instructions) {
+        if ([instruction[0] unsignedCharValue] != VKCall) continue;
+        NSArray *operands = instruction[1];
+        NSDictionary *function = functions[operands[1]];
+        if (!function) {
+            if (error) *error = [NSString stringWithFormat:@"Unknown function %@.", operands[1]];
+            return nil;
+        }
+        NSUInteger actual = operands.count - 2;
+        NSUInteger expected = [function[@"arity"] unsignedIntegerValue];
+        if (actual != expected) {
+            if (error) *error = [NSString stringWithFormat:@"Function %@ expects %lu argument(s), got %lu.",
+                                 operands[1], (unsigned long)expected, (unsigned long)actual];
+            return nil;
+        }
+    }
     NSMutableArray<NSNumber *> *scopeDepths = [NSMutableArray arrayWithCapacity:instructions.count];
     NSUInteger lexicalScopeDepth = 0;
     for (NSArray *instruction in instructions) {
@@ -1130,6 +1233,14 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
     }
     if (lexicalScopeDepth) { if (error) *error = @"scope is missing end_scope."; return nil; }
+    for (NSDictionary *function in functions.allValues) {
+        NSUInteger start = [function[@"start"] unsignedIntegerValue];
+        NSUInteger end = [function[@"end"] unsignedIntegerValue];
+        if ([scopeDepths[start] unsignedIntegerValue] || [scopeDepths[end] unsignedIntegerValue]) {
+            if (error) *error = @"Functions must begin and end outside scopes.";
+            return nil;
+        }
+    }
     for (NSUInteger instructionIndex = 0; instructionIndex < instructions.count; instructionIndex++) {
         VKOpcode opcode = [instructions[instructionIndex][0] unsignedCharValue];
         if (opcode != VKJump && opcode != VKIf && opcode != VKUnless && opcode != VKUIOnClick) continue;
@@ -1139,8 +1250,11 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         if (destination) {
             NSUInteger targetDepth = [scopeDepths[destination.unsignedIntegerValue] unsignedIntegerValue];
             NSUInteger sourceDepth = [scopeDepths[instructionIndex] unsignedIntegerValue];
+            NSNumber *sourceFunction = VKFunctionOwnerAtIndex(functions, instructionIndex);
+            NSNumber *targetFunction = VKFunctionOwnerAtIndex(functions, destination.unsignedIntegerValue);
             if ((opcode == VKUIOnClick && targetDepth != 0) ||
-                    (opcode != VKUIOnClick && targetDepth != sourceDepth)) {
+                    (opcode != VKUIOnClick && targetDepth != sourceDepth) ||
+                    !((!sourceFunction && !targetFunction) || [sourceFunction isEqual:targetFunction])) {
                 if (error) *error = @"Control-flow target crosses a scope boundary.";
                 return nil;
             }
@@ -1162,6 +1276,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
     NSMutableArray<VKTCPChannel *> *networkClients = [NSMutableArray array];
     BOOL sawScene3D = NO, sawCamera3D = NO, sawScene2D = NO, sawFrame2D = NO, sawGravity2D = NO, sawFrame3D = NO, sawGravity3D = NO;
     NSMutableSet<NSString *> *scene2DIDs = [NSMutableSet set];
+    NSMutableDictionary *programVariables = variables;
     NSUInteger startIndex = 0;
     BOOL callbackMode = startLabel != nil;
     if (startLabel) {
@@ -1169,11 +1284,62 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         if (!destination) { if (error) *error = [NSString stringWithFormat:@"Unknown callback label %@.", startLabel]; return nil; }
         startIndex = destination.unsignedIntegerValue;
         if ([scopeDepths[startIndex] unsignedIntegerValue] != 0) { if (error) *error = @"Callback label cannot begin inside a scope."; return nil; }
+        if (VKFunctionOwnerAtIndex(functions, startIndex)) { if (error) *error = @"Callback label cannot begin inside a function."; return nil; }
     }
     NSMutableArray<NSDictionary *> *scopeStack = [NSMutableArray array];
+    NSMutableArray<NSDictionary *> *callStack = [NSMutableArray array];
     for (NSUInteger index = startIndex; index < instructions.count; index++) {
         VKOpcode opcode = [instructions[index][0] unsignedCharValue];
         NSArray *operands = instructions[index][1];
+        if (opcode == VKFunction) {
+            NSDictionary *function = functions[operands[0]];
+            if (!function) { if (error) *error = @"Invalid function definition."; return nil; }
+            index = [function[@"end"] unsignedIntegerValue];
+            continue;
+        }
+        if (opcode == VKCall) {
+            if (callStack.count >= 1024) { if (error) *error = @"Maximum function call depth exceeded."; return nil; }
+            if (!VKValidStateVariableName(operands[0])) { if (error) *error = @"Invalid function result variable."; return nil; }
+            NSDictionary *function = functions[operands[1]];
+            if (!function) { if (error) *error = [NSString stringWithFormat:@"Unknown function %@.", operands[1]]; return nil; }
+            NSMutableArray *arguments = [NSMutableArray arrayWithCapacity:operands.count - 2];
+            for (NSUInteger argument = 2; argument < operands.count; argument++) {
+                NSString *runtimeError = nil;
+                id value = valueOf(operands[argument], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                [arguments addObject:value];
+            }
+            NSUInteger start = [function[@"start"] unsignedIntegerValue];
+            NSArray *parameters = instructions[start][1];
+            [callStack addObject:@{
+                @"returnIndex": @(index),
+                @"resultName": operands[0],
+                @"variables": variables,
+                @"scopeStack": scopeStack
+            }];
+            variables = [NSMutableDictionary dictionary];
+            scopeStack = [NSMutableArray array];
+            for (NSUInteger argument = 0; argument < arguments.count; argument++)
+                variables[parameters[argument + 1]] = arguments[argument];
+            index = start;
+            continue;
+        }
+        if (opcode == VKReturn || opcode == VKEndFunction) {
+            if (!callStack.count) { if (error) *error = @"Function return has no active call."; return nil; }
+            id returned = @"";
+            if (opcode == VKReturn) {
+                NSString *runtimeError = nil;
+                returned = valueOf(operands[0], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+            }
+            NSDictionary *frame = callStack.lastObject;
+            [callStack removeLastObject];
+            variables = frame[@"variables"];
+            scopeStack = frame[@"scopeStack"];
+            variables[frame[@"resultName"]] = returned;
+            index = [frame[@"returnIndex"] unsignedIntegerValue];
+            continue;
+        }
         if (opcode == VKScope) {
             [scopeStack addObject:[variables copy]];
             continue;
@@ -1335,6 +1501,13 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         if (opcode == VKHalt) {
             for (NSDictionary *snapshot in scopeStack.reverseObjectEnumerator) [variables setDictionary:snapshot];
             [scopeStack removeAllObjects];
+            if (callStack.count) {
+                NSDictionary *rootFrame = callStack.firstObject;
+                for (NSDictionary *snapshot in [rootFrame[@"scopeStack"] reverseObjectEnumerator])
+                    [programVariables setDictionary:snapshot];
+                variables = programVariables;
+            }
+            [callStack removeAllObjects];
             break;
         }
         if (opcode == VKLabel) continue;

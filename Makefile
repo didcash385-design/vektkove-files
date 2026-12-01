@@ -5,8 +5,8 @@ LAUNCHER = VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher
 
 .PHONY: all test portable-test ai-test
 SODIUM = deps/sodium-mac
-AI_SRC = portable/vkai.c portable/vkjson.c
-AI_DEPS = portable/vkai.h third_party/cjson/cJSON.h third_party/cjson/cJSON.c third_party/cjson/LICENSE
+AI_SRC = portable/vkai.c portable/vkjson.c portable/vkpy.c
+AI_DEPS = portable/vkai.h portable/vkpy.h third_party/cjson/cJSON.h third_party/cjson/cJSON.c third_party/cjson/LICENSE
 all: $(APP) $(LAUNCHER) vk vkport
 
 $(SODIUM)/lib/libsodium.a:
@@ -19,6 +19,7 @@ portable-test: vk $(SODIUM)/lib/libsodium.a
 	python3 portable/chat_test.py /tmp/vkport-test
 	node portable/archive_test.mjs /tmp/vkport-test
 	node portable/game_state_test.mjs /tmp/vkport-test
+	sh portable/python_transpile_test.sh ./vk /tmp/vkport-test
 	/tmp/vkport-test compile examples/game2d.vk /tmp/vektkove-game2d-portable.vkb
 	/tmp/vkport-test compile examples/button_callbacks.vk /tmp/vektkove-button-callbacks-portable.vkb
 	/tmp/vkport-test check examples/collections.vk
@@ -59,8 +60,8 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) engin
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 1.8.0"
-	@test "`./vkport --version`" = "Vektkove 1.8.0"
+	@test "`./vk --version`" = "Vektkove 1.9.0"
+	@test "`./vkport --version`" = "Vektkove 1.9.0"
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vkport run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vk run examples/collections.vk`" = "`printf '2\\npotion\\n100\\n1\\n1\\n{\"name\":\"Ada\",\"stats\":{\"health\":100,\"inventory\":[\"potion\",\"shield\"]}}\\n'`"
@@ -121,5 +122,6 @@ test: all engine_test
 	node portable/archive_test.mjs ./vkport
 	node portable/game_state_test.mjs ./vkport
 	sh portable/net_test.sh ./vkport
-	@test `./vk keywords | wc -l | tr -d ' '` -eq 1670
+	sh portable/python_transpile_test.sh ./vk ./vkport
+	@test `./vk keywords | wc -l | tr -d ' '` -eq 1698
 	@test "`./vkport keyword-count`" = "`./vk keywords | wc -l | tr -d ' '`"

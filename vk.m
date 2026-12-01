@@ -1,6 +1,10 @@
 #import "VKEngine.h"
 #include "portable/vkcodec.h"
 #include "portable/vkai.h"
+#include "portable/vkpy.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static int fail(NSString *message) {
     fprintf(stderr, "%s\n", message.UTF8String);
@@ -10,11 +14,11 @@ static int fail(NSString *message) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 1.8.0");
+            puts("Vektkove 1.9.0");
             return 0;
         }
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 1.8.0\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            puts("Vektkove 1.9.0\nUsage: vk run file.vk|file.vkb\n       vk compile file.vk out.vkb\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\ntranspile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
             return 0;
         }
         if (argc >= 3 && !strcmp(argv[1], "/createai")) {
@@ -45,10 +49,41 @@ int main(int argc, const char *argv[]) {
             for (NSUInteger index = 0; index < [VKEngine keywordCount]; index++) printf("%s\n", [VKEngine keywordAtIndex:index].UTF8String);
             return 0;
         }
-        if (argc < 3 || argc > 4) return fail(@"Usage: vk run file.vk|file.vkb | vk compile file.vk file.vkb | vk check file.vk | vk keywords");
+        if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "transpile-python")) {
+            NSString *sourcePath = [NSString stringWithUTF8String:argv[2]];
+            NSError *fileError = nil;
+            NSData *sourceData = [NSData dataWithContentsOfFile:sourcePath options:0 error:&fileError];
+            if (!sourceData) return fail(fileError.localizedDescription);
+            NSString *source = [[NSString alloc] initWithData:sourceData encoding:NSUTF8StringEncoding];
+            if (!source || (sourceData.length && memchr(sourceData.bytes, '\0', sourceData.length)))
+                return fail(@"Python source must be UTF-8 text without NUL characters.");
+            char message[512] = {0};
+            char *generated = NULL;
+            size_t generatedLength = 0;
+            if (!vkpy_transpile(sourceData.bytes, sourceData.length, &generated, &generatedLength, message, sizeof(message)))
+                return fail([NSString stringWithUTF8String:message] ?: @"Python translation failed.");
+            NSString *generatedSource = [[NSString alloc] initWithBytes:generated length:generatedLength encoding:NSUTF8StringEncoding];
+            if (!generatedSource) { free(generated); return fail(@"Python translation produced invalid UTF-8."); }
+            NSString *compileError = nil;
+            if (![VKEngine compile:generatedSource error:&compileError]) {
+                free(generated);
+                return fail(compileError ?: @"Translated Vektkove source did not compile.");
+            }
+            BOOL written = YES;
+            if (argc == 4) {
+                NSData *generatedData = [NSData dataWithBytes:generated length:generatedLength];
+                written = [generatedData writeToFile:[NSString stringWithUTF8String:argv[3]] options:NSDataWritingAtomic error:&fileError];
+            } else if (generatedLength && fwrite(generated, 1, generatedLength, stdout) != generatedLength) {
+                written = NO;
+            }
+            free(generated);
+            if (!written) return fail(fileError.localizedDescription ?: @"Could not write translated Vektkove source.");
+            return 0;
+        }
+        if (argc < 3 || argc > 4) return fail(@"Usage: vk run file.vk|file.vkb | vk compile file.vk file.vkb | vk check file.vk | vk transpile-python file.py [out.vk] | vk keywords");
         NSString *action = [NSString stringWithUTF8String:argv[1]];
         NSString *path = [NSString stringWithUTF8String:argv[2]];
-        if (![action isEqualToString:@"run"] && ![action isEqualToString:@"compile"] && ![action isEqualToString:@"check"] && ![action isEqualToString:@"ast"] && ![action isEqualToString:@"score"]) return fail(@"Unknown action. Use run, compile, check, ast, score, or keywords.");
+        if (![action isEqualToString:@"run"] && ![action isEqualToString:@"compile"] && ![action isEqualToString:@"check"] && ![action isEqualToString:@"ast"] && ![action isEqualToString:@"score"]) return fail(@"Unknown action. Use run, compile, check, ast, score, transpile-python, or keywords.");
         if (([action isEqualToString:@"compile"] && argc != 4) || (![action isEqualToString:@"compile"] && argc != 3)) return fail(@"Incorrect number of arguments.");
         NSError *fileError = nil;
         NSData *input = [NSData dataWithContentsOfFile:path options:0 error:&fileError];

@@ -1,4 +1,4 @@
-# Vektkove 1.8.0 Manual
+# Vektkove 1.9.0 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -55,6 +55,35 @@ Numbers are finite double-precision values. Numeric booleans use `1` for true an
 
 Labels are destinations, not variables. Define a label with `label name`; branch with `jump name`, `if value name`, or `unless value name`. Labels may be declared before or after their use. A jump to a missing label is an error. Loops are allowed but are subject to the execution limit.
 
+### Reusable Functions
+
+Define a function with a name and zero or more parameter names. `call` stores its return value in the named result variable. Function variables are local to the call, parameters receive the supplied values, and recursive calls are supported. A function that reaches `end_function` without `return` returns empty text.
+
+```text
+function multiply left right
+multiply left $right
+return $left
+end_function
+
+call product multiply 6 7
+out $product
+```
+
+`return` requires one value and must appear inside a function. Definitions are skipped during ordinary execution and may appear before or after their call sites. Calls must match a defined function's argument count. Function definitions cannot nest or begin/end inside a `scope`.
+
+### Python Subset Translator
+
+The command-line tools include a self-contained, incremental Python-to-Vektkove source translator:
+
+```sh
+./vk transpile-python examples/python_subset.py example.vk
+./vk run example.vk
+```
+
+`vkport` supports the same command. Omit `example.vk` to write translated source to standard output. The translator supports top-level `def` functions with positional parameters, value-returning `return`, assignments, arithmetic and comparisons, `if`/`else`, `while`, `break`/`continue`, one-expression `print`, list and string-keyed dictionary literals, indexing and assignment, `list.append`, and `len`. See `examples/python_subset.py`.
+
+This is not a general Python runtime or a way to run arbitrary PyPI packages. Imports (including `pip` packages), classes, `for`, `elif`, exceptions, comprehensions, decorators, async syntax, default or keyword arguments, multiline expressions, `None`, and many other Python constructs are unsupported and reported with a source line number. Boolean `and`/`or` expressions are eager rather than short-circuiting. Translation does not install packages, embed CPython, or execute generated source automatically; inspect and compile the generated `.vk` separately.
+
 ## Instruction Reference
 
 The spellings in the first column are the canonical instructions. Other listed names are aliases. Except for `add` and `import`, every canonical name and alias also accepts the `vk_`, `do_`, and `op_` prefix. For example, `subtract`, `sub`, `vk_subtract`, and `do_sub` are equivalent. `add` is exactly `add`; `import` is also unprefixed. Numbered arithmetic shortcuts are not valid. The app manual and `vk keywords` list every accepted spelling.
@@ -67,6 +96,10 @@ The spellings in the first column are the canonical instructions. Other listed n
 | `set` | name value | Store a value, preserving number or text type. | `assign`, `store` |
 | `out` | value | Append the value and a newline to program output. | `print`, `output` |
 | `halt` | none | Stop the program. | `stop`, `end` |
+| `function` | name parameter... | Define a reusable function with local variables. | `fn` |
+| `end_function` | none | End a function definition. | `end_fn` |
+| `call` | result function argument... | Call a function and store its returned value. | `invoke` |
+| `return` | value | Return a value from the active function. | None |
 | `track` | name value | Set a named game statistic. | `track_set`, `game_track`, and prefix variants |
 | `track_add` | name amount | Add to a numeric statistic, starting at zero. | `game_track_add` and prefix variants |
 | `track_count` | name | Increment a named event counter, starting at zero. | `game_track_count` and prefix variants |
@@ -192,7 +225,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.8.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.9.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -494,11 +527,11 @@ From this folder, run a source file, compile source, run bytecode, or list accep
 
 `vk run` prints program output to standard output and reports errors to standard error. UI instructions are validated and run, but the command-line program reports that UI requires the native app. The `.vkb` format begins with the `VK01` signature. Run `./vk keywords | wc -l` to count spellings for the current build.
 
-The `vkport` portable runner supports a separate, reduced language implementation with the ordinary `add` instruction. It does not provide the native editor, manual, or graphical UI. It is not a drop-in replacement for the complete macOS engine.
+The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator, and can validate UI instructions, but it does not provide the native editor or render graphical UI.
 
 ## Limits and Errors
 
-The 1.8.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 1.9.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

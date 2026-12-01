@@ -1,6 +1,6 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 1.8.0
+# Vektkove 1.9.0
 
 Vektkove is a custom programming language and native Mac editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
@@ -8,12 +8,12 @@ Vektkove is a custom programming language and native Mac editor. `.vk` source is
 
 The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux distributions provide the terminal runner only. The graphical editor, UI Maker, and both 3D renderers require macOS.
 
-Download the latest 1.8.0 archive for your operating system and CPU from the [1.8.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v1.8.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
+Download the latest 1.9.0 archive for your operating system and CPU from the [1.9.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v1.9.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 
 ```sh
-tar -xzf vektkove-1.8.0-linux-x64.tar.gz
+tar -xzf vektkove-1.9.0-linux-x64.tar.gz
 ./vk --version
 ./vk run examples/hello.vk
 ```
@@ -46,6 +46,8 @@ halt
 `./vk run examples/hello.vk` runs source in Terminal. `./vk compile examples/hello.vk hello.vkb` produces bytecode, and `./vk run hello.vkb` runs it. Use `./vk --help` for terminal commands. UI instructions require the native app; the command-line runner validates them but cannot display windows or 3D scenes. UI programs must start with `import ui` before their first UI instruction. The fixed `terminal_run` utilities support only `help`, `date`, and `pwd`; `terminal_echo` prints text without invoking a shell or launching external processes. `cite author title year url` formats a supplied author-date citation without looking up sources. `./vk keywords` lists command spellings.
 
 Use the ordinary arithmetic instructions with a variable and numeric operand, for example `set total 1e300`, `add total 1e300`, or `divide total 2`. The runtime uses finite double-precision numbers, so operations that overflow to infinity report an error.
+
+Reusable functions support positional parameters, local variables, recursion, and returned values. `./vk transpile-python examples/python_subset.py example.vk` translates the documented Python subset to inspectable Vektkove source; `vkport` provides the same translator. It supports functions, arithmetic, `if`/`else`, `while`, lists, dictionaries, and a few common built-ins, but it does not run arbitrary Python or translate/install general PyPI packages. Unsupported syntax is reported with its source line; see [MANUAL.md](MANUAL.md#python-subset-translator) for the exact limits.
 
 ## Instructions
 
@@ -102,7 +104,7 @@ Use `vk formats` to list the supported codecs. `vk encode base64 input.txt outpu
 | macOS Intel (x86_64) and Apple Silicon (arm64) | Editor, launcher, UI Maker, manual, `vk` command line | Universal binaries. Tested on an Intel Mac; the arm64 slice builds but was not run. |
 | Linux x64, Linux aarch64, Windows x64, Windows ARM64 | `vk` / `vk.exe` command-line compiler and runner only | Cross-compiled with Zig; see the release workflow for Windows smoke-test results. |
 
-The Linux and Windows programs are built from `portable/vkport.c`, a separate C implementation of the compiler and runner. It supports the single ordinary Add command and does not include the graphical editor, launcher, or UI Maker, which use macOS-only AppKit. UI instructions are checked but cannot display windows there. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
+The Linux and Windows programs are built from `portable/vkport.c`, a separate C implementation of the compiler and runner. It supports reusable functions, collections, and the same documented Python-subset translator, but does not include the graphical editor, launcher, or UI Maker, which use macOS-only AppKit. UI instructions are checked but cannot display windows there. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, `vk transpile-python program.py`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
 
 ## VKLINK Chat
 

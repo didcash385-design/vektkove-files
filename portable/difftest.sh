@@ -95,6 +95,15 @@ check 'end_scope'
 check 'scope\nend_scope' success
 check 'jump inside\nscope\nlabel inside\nend_scope'
 check 'scope\njump outside\nend_scope\nlabel outside'
+check 'function add left right\nadd left $right\nreturn $left\nend_function\ncall result add 2 3\nout $result' success
+check 'function factorial n\nset condition $n\nless condition 2\nif $condition base\nset previous $n\nsubtract previous 1\ncall partial factorial $previous\nmultiply partial $n\nreturn $partial\nlabel base\nreturn 1\nend_function\ncall result factorial 6\nout $result' success
+check 'set original 9\nfunction local_value input\nset input 4\nreturn $input\nend_function\ncall result local_value 2\nout $result\nout $original' success
+check 'return 1'
+check 'function duplicate value value\nreturn $value\nend_function'
+check 'call result absent 1'
+check 'function one value\nreturn $value\nend_function\ncall result one 1 2'
+check 'function outer\nfunction inner\nreturn 1\nend_function\nend_function'
+check 'function open\nscope\nset local 1\nend_function\nend_scope'
 check 'import ui\nwindow "Scoped callback" 100 100\nui_button "Button" 0 0 10 10 ""\nui_id "button"\nui_onclick "button" clicked\nscope\nlabel clicked\nend_scope'
 check 'concat message'
 check 'format result "{missing}"'

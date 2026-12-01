@@ -26,7 +26,8 @@ VKUIMesh3D,
 		VKTrack, VKTrackAdd, VKTrackCount, VKTrackMin, VKTrackMax, VKTrackReset, VKSave, VKLoad,
 		VKUIOnClick,
 		VKList, VKListAppend, VKListGet, VKListSet, VKListRemove, VKListSlice,
-		VKIsList, VKIsMap, VKMap, VKMapSet, VKMapGet, VKMapRemove, VKMapHas, VKFormat, VKScope, VKEndScope
+		VKIsList, VKIsMap, VKMap, VKMapSet, VKMapGet, VKMapRemove, VKMapHas, VKFormat, VKScope, VKEndScope,
+	VKFunction, VKEndFunction, VKCall, VKReturn
 };
 
 @interface VKEngine : NSObject
