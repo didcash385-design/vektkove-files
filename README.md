@@ -1,6 +1,6 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 1.7.0
+# Vektkove 1.8.0
 
 Vektkove is a custom programming language and native Mac editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
@@ -8,12 +8,12 @@ Vektkove is a custom programming language and native Mac editor. `.vk` source is
 
 The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux distributions provide the terminal runner only. The graphical editor, UI Maker, and both 3D renderers require macOS.
 
-Download the latest 1.7.0 archive for your operating system and CPU from the [1.7.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v1.7.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
+Download the latest 1.8.0 archive for your operating system and CPU from the [1.8.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v1.8.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 
 ```sh
-tar -xzf vektkove-1.7.0-linux-x64.tar.gz
+tar -xzf vektkove-1.8.0-linux-x64.tar.gz
 ./vk --version
 ./vk run examples/hello.vk
 ```
@@ -53,7 +53,9 @@ Use the ordinary arithmetic instructions with a variable and numeric operand, fo
 | --- | --- | --- |
 | `text`, `set` | name value | Set a text or numeric variable; `text` converts its value to text. |
 | `add`, `subtract`, `multiply`, `divide`, `modulo`, `power` | name value | Update a numeric variable. |
-| `concat` | name value | Append text to a variable. |
+| `concat`, `format` | name values | Build strings by joining values or expanding `{variable}` placeholders. |
+| `scope`, `end_scope` | none | Run a nested block with temporary variables and restore prior values on exit. |
+| `list`, `map` | name | Create ordered lists or key-value maps for structured state. |
 | `upper`, `lower`, `length` | name | Change text case or replace it with its UTF-16 length. |
 | `equal`, `not_equal`, `less`, `less_equal`, `greater`, `greater_equal` | name value | Replace the variable with `1` or `0`. Ordering requires numbers. |
 | `and`, `or` | name value | Numeric boolean operations. |

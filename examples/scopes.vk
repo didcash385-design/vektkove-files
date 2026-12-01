@@ -1,0 +1,8 @@
+set score 10
+scope
+set score 25
+text message "Temporary score: "
+concat message $score
+out $message
+end_scope
+out $score

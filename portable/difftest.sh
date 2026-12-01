@@ -87,6 +87,34 @@ check 'import ui\nwindow "3D" 100 100\nui_scene3d 0 0 100 100\nui_keymove3d "mis
 check 'import ui\nwindow "World" 100 100\nui_scene3d 0 0 100 100\nui_voxel3d 0 0 0 "#44AA55"\nui_voxel_controls3d 0.5 "#FFFFFF"\nui_box3d 0 2 0 1 1 1 "#FF0000"\nui_id "mob"\nui_frame3d\nui_remove3d "mob"\nui_end_frame3d' success
 check 'import ui\nwindow "World" 100 100\nui_scene3d 0 0 100 100\nui_voxel3d 0.5 0 0 "#44AA55"'
 check 'text s "Hello"\nencode s "base64"\nout $s\ndecode s "base64"\nout $s'
+check 'text player "Ada"\nset score 42\ntext message ""\nconcat message "Player: " $player ", score=" $score "!"\nformat summary "Hi {player}: {score}, {{ready}}"\nout $message\nout $summary' success
+check 'list items\nlist_append items "gem"\nformat summary "Inventory: {items}"\nout $summary' success
+check 'set score 10\nscope\nset score 25\ntext message "Temporary score: "\nconcat message $score\nout $message\nend_scope\nout $score' success
+check 'scope\nset value 1'
+check 'end_scope'
+check 'scope\nend_scope' success
+check 'jump inside\nscope\nlabel inside\nend_scope'
+check 'scope\njump outside\nend_scope\nlabel outside'
+check 'import ui\nwindow "Scoped callback" 100 100\nui_button "Button" 0 0 10 10 ""\nui_id "button"\nui_onclick "button" clicked\nscope\nlabel clicked\nend_scope'
+check 'concat message'
+check 'format result "{missing}"'
+check 'format result "open {brace"'
+check 'format result "close } brace"'
+check 'format result "{bad name}"'
+check 'list template\nformat result $template'
+check 'list items\nlist_append items "potion"\nlist_append items 2\nlist_set items 1 "shield"\nlist_get first $items 0\nlist_slice equipment $items 1 1\nset item_count $equipment\nlength item_count\nmap player\nmap_set player "name" "Ada"\nmap_set player "equipment" $equipment\nmap_get restored $player "equipment"\nset has_shield $restored\ncontains has_shield "shield"\nset list_type $items\nis_list list_type\nset map_type $player\nis_map map_type\nout $first\nout $item_count\nout $has_shield\nout $list_type\nout $map_type\nout $player' success
+check "list items\nlist_append items \"axe\"\nmap player\nmap_set player \"name\" \"Ada\"\nmap_set player \"items\" \$items\nsave \"$WORK/collections.json\"\nlist items\nmap player\nload \"$WORK/collections.json\"\nmap_get restored_items \$player \"items\"\nlist_get first_item \$restored_items 0\nmap_get player_name \$player \"name\"\nout \$player_name\nout \$first_item\nout \$player" success
+check 'list items\nlist_get item $items -1'
+check 'list items\nlist_get item $items 0'
+check 'map stats\nmap_get value $stats "missing"'
+check 'map stats\nmap_set stats 1 "bad"'
+check 'list keys\nmap stats\nmap_set stats $keys "bad"'
+check 'map path\nsave $path'
+check 'text path ""\nsave $path'
+check 'map color\nimport ui\nwindow "Collection color" 100 100\nui_scene3d 0 0 100 100\nui_box3d 0 0 0 1 1 1 $color\nui_id "box"'
+check 'list items\nlist_append items 1\nlist_append items 2\nlist_set items 0 "one"\nlist_remove items 1\nmap stats\nmap_set stats "health" 100\nmap_set stats "health" 90\nset has_health $stats\ncontains has_health "health"\nmap_remove stats "health"\nempty stats\nout $items\nout $has_health\nout $stats' success
+check 'list empty\nunless $empty empty_list\nout "bad"\nlabel empty_list\nmap populated\nmap_set populated "key" 1\nif $populated nonempty_map\nout "bad"\nlabel nonempty_map\nout "ok"' success
+check 'import ui\nwindow "Frame collections" 100 100\nui_scene2d 0 0 100 100\nui_frame2d\nlist items\nui_end_frame2d'
 check 'text s "Hello"\nencode s "zstd+base64"\ndecode s "base64+zstd"\nout $s'
 check 'text s "!!!"\ndecode s "base64"'
 check 'codec_list'

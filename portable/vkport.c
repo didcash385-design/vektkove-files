@@ -20,7 +20,7 @@
 #include "vkai.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.7.0"
+#define VK_VERSION "1.8.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -69,7 +69,9 @@ enum {
     OP_ENCODE, OP_DECODE, OP_CODECLIST,
     OP_AICONFIGURE, OP_TRAIN, OP_AICLEAR, OP_AIASK,
     OP_UIKEYMOVE3D, OP_UIVOXEL3D, OP_UIVOXELCONTROLS3D, OP_UIREMOVE3D, OP_UIFOLLOW3D, OP_UIANIMATE3D, OP_CLAMP, OP_NETPEERCOUNT,
-    OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD, OP_UIONCLICK
+    OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD, OP_UIONCLICK,
+    OP_LIST, OP_LISTAPPEND, OP_LISTGET, OP_LISTSET, OP_LISTREMOVE, OP_LISTSLICE,
+    OP_ISLIST, OP_ISMAP, OP_MAP, OP_MAPSET, OP_MAPGET, OP_MAPREMOVE, OP_MAPHAS, OP_FORMAT, OP_SCOPE, OP_ENDSCOPE
 };
 
 typedef struct { const char *aliases; int opcode; int arity; } Definition;
@@ -78,7 +80,8 @@ static const Definition definitions[] = {
     {"text string_text declare_text", OP_TEXT, 2}, {"set assign store", OP_SET, 2},
     {"add", OP_ADD, 2}, {"subtract sub minus", OP_SUB, 2}, {"multiply mul times", OP_MUL, 2},
     {"divide div quotient", OP_DIV, 2}, {"modulo mod remainder", OP_MOD, 2}, {"power pow exponent", OP_POW, 2},
-    {"concat append join", OP_CONCAT, 2}, {"upper uppercase capitalize", OP_UPPER, 1},
+    {"concat append join", OP_CONCAT, -2}, {"format format_text", OP_FORMAT, 2},
+    {"upper uppercase capitalize", OP_UPPER, 1},
     {"lower lowercase decapitalize", OP_LOWER, 1}, {"length len size", OP_LENGTH, 1},
     {"equal equals eq", OP_EQ, 2}, {"not_equal differs neq", OP_NE, 2}, {"less below lt", OP_LT, 2},
     {"less_equal at_most lte", OP_LE, 2}, {"greater above gt", OP_GT, 2},
@@ -148,7 +151,15 @@ static const Definition definitions[] = {
     {"track_count game_track_count", OP_TRACKCOUNT, 1}, {"track_min game_track_min", OP_TRACKMIN, 2},
     {"track_max game_track_max", OP_TRACKMAX, 2}, {"track_reset game_track_reset", OP_TRACKRESET, 1},
     {"save save_game game_save", OP_SAVE, 1}, {"load load_game game_load", OP_LOAD, 1},
-    {"ui_onclick on_click button_callback on_button_click", OP_UIONCLICK, 2}
+    {"ui_onclick on_click button_callback on_button_click", OP_UIONCLICK, 2},
+    {"list list_create create_list", OP_LIST, 1},
+    {"list_append append_item push_item", OP_LISTAPPEND, 2},
+    {"list_get get_item", OP_LISTGET, 3}, {"list_set set_item", OP_LISTSET, 3},
+    {"list_remove remove_item", OP_LISTREMOVE, 2}, {"list_slice slice_list", OP_LISTSLICE, 4},
+    {"is_list", OP_ISLIST, 1}, {"is_map", OP_ISMAP, 1},
+    {"map map_create create_map", OP_MAP, 1}, {"map_set set_map", OP_MAPSET, 3},
+    {"map_get get_map", OP_MAPGET, 3}, {"map_remove remove_map", OP_MAPREMOVE, 2},
+    {"map_has has_map_key", OP_MAPHAS, 3}, {"scope", OP_SCOPE, 0}, {"end_scope", OP_ENDSCOPE, 0}
 };
 #define DEFINITION_COUNT (sizeof(definitions) / sizeof(definitions[0]))
 
@@ -175,6 +186,10 @@ static int lookup(const char *word, Command *command) {
         }
     }
     return 0;
+}
+
+static int arity_matches(size_t operand_count, int expected) {
+    return expected >= 0 ? operand_count == (size_t)expected : operand_count >= (size_t)-expected;
 }
 
 /* ---------- growable buffers ---------- */
@@ -242,7 +257,7 @@ static void free_tokens(char **tokens, size_t count) {
 static int compile_source(const char *source, size_t length, Buffer *out, char *message, size_t message_size) {
     out->size = 0;
     buffer_append(out, "VK01", 4);
-    size_t line_start = 0, line_number = 1;
+    size_t line_start = 0, line_number = 1, scope_depth = 0;
     int imported_ui = 0, saw_ui = 0, declared_role = 0, saw_instruction = 0;
     for (size_t index = 0; index <= length; index++) {
         if (index < length && source[index] != '\n' && source[index] != '\r') continue;
@@ -257,10 +272,19 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
             Command command;
             if (word_length >= sizeof(lowered)) lowered[0] = '\0';
             else { for (size_t k = 0; k <= word_length; k++) lowered[k] = (char)tolower((unsigned char)tokens[0][k]); }
-            if (!lookup(lowered, &command) || count != (size_t)command.arity + 1) {
+            if (!lookup(lowered, &command) || !arity_matches(count - 1, command.arity) ||
+                count - 1 + (command.literal ? 1u : 0u) > UINT8_MAX) {
                 snprintf(message, message_size, "Line %zu: Unknown command or wrong number of operands.", line_number);
                 free_tokens(tokens, count);
                 return 0;
+            }
+            if (command.opcode == OP_ENDSCOPE) {
+                if (!scope_depth) {
+                    snprintf(message, message_size, "Line %zu: end_scope has no matching scope.", line_number);
+                    free_tokens(tokens, count);
+                    return 0;
+                }
+                scope_depth--;
             }
             if (command.opcode == OP_SERVERSCRIPT || command.opcode == OP_LOCALSCRIPT) {
                 if (declared_role || saw_instruction) { snprintf(message, message_size, "Line %zu: Declare one script role as the first instruction.", line_number); free_tokens(tokens, count); return 0; }
@@ -289,22 +313,24 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
             buffer_append(out, header, 2);
             for (size_t operand = 1; operand < count; operand++) append_operand(out, tokens[operand], strlen(tokens[operand]));
             if (command.literal) append_operand(out, command.literal, strlen(command.literal));
+            if (command.opcode == OP_SCOPE) scope_depth++;
         }
         free_tokens(tokens, count);
         if (index < length && source[index] == '\r' && index + 1 < length && source[index + 1] == '\n') index++;
         line_start = index + 1;
         line_number++;
     }
+    if (scope_depth) { snprintf(message, message_size, "scope is missing end_scope."); return 0; }
     return 1;
 }
 
 /* ---------- runtime ---------- */
-typedef struct { int is_number; double number; char *text; } Value;
+typedef struct { int is_number; double number; char *text; int is_list; int is_map; } Value;
 typedef struct { char *name; Value value; } Variable;
 typedef struct { int opcode; size_t count; char **operands; } Instruction;
 typedef struct { Variable *items; size_t count; } Variables;
 
-static void value_clear(Value *value) { free(value->text); value->text = NULL; value->is_number = 0; }
+static void value_clear(Value *value) { free(value->text); value->text = NULL; value->is_number = 0; value->is_list = 0; value->is_map = 0; }
 static char *copy_text(const char *text, size_t length) {
     char *copy = malloc(length + 1);
     if (copy) { memcpy(copy, text, length); copy[length] = '\0'; }
@@ -316,7 +342,137 @@ static char *format_number(double number) {
     snprintf(buffer, sizeof(buffer), "%.16g", number);
     return copy_text(buffer, strlen(buffer));
 }
+static int value_is_text(const Value *value) { return !value->is_number && !value->is_list && !value->is_map; }
 static char *value_text(const Value *value) { return value->is_number ? format_number(value->number) : copy_text(value->text ? value->text : "", value->text ? strlen(value->text) : 0); }
+
+static int compare_json_keys(const void *left, const void *right) {
+    const cJSON *a = *(const cJSON * const *)left;
+    const cJSON *b = *(const cJSON * const *)right;
+    return strcmp(a->string ? a->string : "", b->string ? b->string : "");
+}
+
+static cJSON *canonical_json_copy(const cJSON *value) {
+    if (cJSON_IsArray(value)) {
+        cJSON *array = cJSON_CreateArray();
+        if (!array) return NULL;
+        for (const cJSON *item = value->child; item; item = item->next) {
+            cJSON *copy = canonical_json_copy(item);
+            if (!copy || !cJSON_AddItemToArray(array, copy)) { cJSON_Delete(copy); cJSON_Delete(array); return NULL; }
+        }
+        return array;
+    }
+    if (!cJSON_IsObject(value)) return cJSON_Duplicate(value, 0);
+    size_t count = 0;
+    for (const cJSON *item = value->child; item; item = item->next) count++;
+    const cJSON **items = count ? malloc(count * sizeof(*items)) : NULL;
+    if (count && !items) return NULL;
+    size_t index = 0;
+    for (const cJSON *item = value->child; item; item = item->next) items[index++] = item;
+    if (count > 1) qsort(items, count, sizeof(*items), compare_json_keys);
+    cJSON *object = cJSON_CreateObject();
+    if (!object) { free(items); return NULL; }
+    for (index = 0; index < count; index++) {
+        cJSON *copy = canonical_json_copy(items[index]);
+        if (!copy || !cJSON_AddItemToObject(object, items[index]->string, copy)) {
+            cJSON_Delete(copy); cJSON_Delete(object); free(items); return NULL;
+        }
+    }
+    free(items);
+    return object;
+}
+
+static char *canonical_json_text(const cJSON *value) {
+    cJSON *canonical = canonical_json_copy(value);
+    if (!canonical) return NULL;
+    char *text = cJSON_PrintUnformatted(canonical);
+    cJSON_Delete(canonical);
+    return text;
+}
+
+static cJSON *value_to_json(const Value *value) {
+    if (value->is_number) return isfinite(value->number) ? cJSON_CreateNumber(value->number) : NULL;
+    if (value->is_list || value->is_map) {
+        cJSON *parsed = value->text ? cJSON_Parse(value->text) : NULL;
+        if (!parsed || (value->is_list && !cJSON_IsArray(parsed)) || (value->is_map && !cJSON_IsObject(parsed))) { cJSON_Delete(parsed); return NULL; }
+        cJSON *copy = canonical_json_copy(parsed);
+        cJSON_Delete(parsed);
+        return copy;
+    }
+    return cJSON_CreateString(value->text ? value->text : "");
+}
+
+static int value_from_json(const cJSON *item, Value *value) {
+    memset(value, 0, sizeof(*value));
+    if (cJSON_IsNumber(item) && isfinite(item->valuedouble)) {
+        value->is_number = 1; value->number = item->valuedouble; return 1;
+    }
+    if (cJSON_IsBool(item)) {
+        value->is_number = 1; value->number = cJSON_IsTrue(item) ? 1 : 0; return 1;
+    }
+    if (cJSON_IsString(item) && item->valuestring) {
+        value->text = copy_text(item->valuestring, strlen(item->valuestring));
+        return value->text != NULL;
+    }
+    if (cJSON_IsArray(item) || cJSON_IsObject(item)) {
+        value->text = canonical_json_text(item);
+        value->is_list = cJSON_IsArray(item);
+        value->is_map = cJSON_IsObject(item);
+        if (!value->text) { value_clear(value); return 0; }
+        return 1;
+    }
+    return 0;
+}
+
+static cJSON *parse_collection(const Value *value, int expect_map) {
+    if (expect_map ? !value->is_map : !value->is_list) return NULL;
+    cJSON *collection = value->text ? cJSON_Parse(value->text) : NULL;
+    if (!collection || (expect_map ? !cJSON_IsObject(collection) : !cJSON_IsArray(collection))) {
+        cJSON_Delete(collection);
+        return NULL;
+    }
+    return collection;
+}
+
+static int collection_size(const Value *value) {
+    cJSON *collection = parse_collection(value, value->is_map);
+    if (!collection) return -1;
+    int count = value->is_map ? 0 : cJSON_GetArraySize(collection);
+    if (value->is_map) for (const cJSON *item = collection->child; item; item = item->next) count++;
+    cJSON_Delete(collection);
+    return count;
+}
+
+static int value_from_collection(cJSON *collection, int is_map, Value *value) {
+    memset(value, 0, sizeof(*value));
+    value->text = canonical_json_text(collection);
+    value->is_list = !is_map;
+    value->is_map = is_map;
+    if (!value->text) { value_clear(value); return 0; }
+    return 1;
+}
+
+static int valid_utf8(const unsigned char *text, size_t length);
+
+static int validate_json_value(const cJSON *item, size_t depth) {
+    if (depth > 128) return 0;
+    if (cJSON_IsNumber(item)) return isfinite(item->valuedouble);
+    if (cJSON_IsBool(item)) return 1;
+    if (cJSON_IsString(item)) return item->valuestring && valid_utf8((const unsigned char *)item->valuestring, strlen(item->valuestring));
+    if (cJSON_IsArray(item)) {
+        for (const cJSON *child = item->child; child; child = child->next) if (!validate_json_value(child, depth + 1)) return 0;
+        return 1;
+    }
+    if (cJSON_IsObject(item)) {
+        for (const cJSON *child = item->child; child; child = child->next) {
+            if (!child->string || !valid_utf8((const unsigned char *)child->string, strlen(child->string))) return 0;
+            for (const cJSON *other = item->child; other != child; other = other->next)
+                if (other->string && !strcmp(other->string, child->string)) return 0;
+            if (!validate_json_value(child, depth + 1)) return 0;
+        }
+        return 1;
+    }
+    return 0;
+}
 
 static int is_number_token(const char *token, double *number) {
     /* Mirrors NSScanner scanDouble: decimal only, optional sign, no hex/inf/nan. */
@@ -392,6 +548,7 @@ static int resolve(const char *token, Variables *variables, Value *value, char *
         Variable *found = find_variable(variables, token + 1);
         if (!found) { snprintf(message, size, "Unknown variable %s.", token); return 0; }
         value->is_number = found->value.is_number; value->number = found->value.number;
+        value->is_list = found->value.is_list; value->is_map = found->value.is_map;
         if (found->value.text) { value->text = copy_text(found->value.text, strlen(found->value.text)); if (!value->text) return 0; }
         return 1;
     }
@@ -410,6 +567,60 @@ static int valid_name(const char *name) {
     if (!*name || isdigit((unsigned char)name[0])) return 0;
     for (const char *c = name; *c; c++) if (!isalnum((unsigned char)*c) && *c != '_') return 0;
     return 1;
+}
+
+static char *format_template(const char *format, Variables *variables, char *message, size_t size) {
+    Buffer result = {0};
+    for (size_t index = 0; format[index];) {
+        if (format[index] == '{') {
+            if (format[index + 1] == '{') {
+                if (!buffer_append(&result, "{", 1)) goto allocation_error;
+                index += 2;
+                continue;
+            }
+            const char *closing = strchr(format + index + 1, '}');
+            if (!closing) { snprintf(message, size, "format template has an unmatched opening brace."); goto fail; }
+            size_t name_length = (size_t)(closing - format - index - 1);
+            char *name = copy_text(format + index + 1, name_length);
+            if (!name) goto allocation_error;
+            if (!valid_name(name)) {
+                free(name);
+                snprintf(message, size, "format placeholder must be a variable name.");
+                goto fail;
+            }
+            Variable *variable = find_variable(variables, name);
+            if (!variable) {
+                snprintf(message, size, "Unknown variable $%s.", name);
+                free(name);
+                goto fail;
+            }
+            free(name);
+            char *value = value_text(&variable->value);
+            if (!value) goto allocation_error;
+            int appended = buffer_append(&result, value, strlen(value));
+            free(value);
+            if (!appended) goto allocation_error;
+            index = (size_t)(closing - format) + 1;
+        } else if (format[index] == '}') {
+            if (format[index + 1] == '}') {
+                if (!buffer_append(&result, "}", 1)) goto allocation_error;
+                index += 2;
+            } else {
+                snprintf(message, size, "format template has an unmatched closing brace.");
+                goto fail;
+            }
+        } else {
+            if (!buffer_append(&result, format + index, 1)) goto allocation_error;
+            index++;
+        }
+    }
+    if (!buffer_append(&result, "", 1)) goto allocation_error;
+    return (char *)result.data;
+allocation_error:
+    snprintf(message, size, "Out of memory.");
+fail:
+    free(result.data);
+    return NULL;
 }
 
 /* ---- Unicode helpers: UTF-16 length, simple upper/lower (ASCII + Latin-1/ß special-case) ---- */
@@ -455,7 +666,11 @@ static char *case_convert(const char *text, int upper) {
     return out;
 }
 
-static int truthy(const Value *value) { return value->is_number ? value->number != 0 : (value->text && *value->text); }
+static int truthy(const Value *value) {
+    if (value->is_number) return value->number != 0;
+    if (value->is_list || value->is_map) return value->text && strlen(value->text) > 2;
+    return value->text && *value->text;
+}
 
 static int assign(Variables *variables, const char *name, Value *value) {
     Variable *target = find_variable(variables, name);
@@ -470,7 +685,7 @@ static int assign(Variables *variables, const char *name, Value *value) {
     }
     value_clear(&target->value);
     target->value = *value;
-    value->text = NULL; value->is_number = 0;
+    value->text = NULL; value->is_number = 0; value->is_list = 0; value->is_map = 0;
     return 1;
 }
 
@@ -482,6 +697,23 @@ static void variables_clear(Variables *variables) {
     free(variables->items);
     variables->items = NULL;
     variables->count = 0;
+}
+
+static int variables_copy(const Variables *source, Variables *target) {
+    memset(target, 0, sizeof(*target));
+    for (size_t index = 0; index < source->count; index++) {
+        Value value = source->items[index].value;
+        if (value.text) {
+            value.text = copy_text(value.text, strlen(value.text));
+            if (!value.text) { variables_clear(target); return 0; }
+        }
+        if (!assign(target, source->items[index].name, &value)) {
+            value_clear(&value);
+            variables_clear(target);
+            return 0;
+        }
+    }
+    return 1;
 }
 
 static int save_game_state(const Variables *variables, const char *path, char *message, size_t size) {
@@ -497,16 +729,15 @@ static int save_game_state(const Variables *variables, const char *path, char *m
     }
     for (size_t index = 0; index < variables->count; index++) {
         const Variable *variable = &variables->items[index];
-        cJSON *value = variable->value.is_number
-            ? (isfinite(variable->value.number) ? cJSON_CreateNumber(variable->value.number) : NULL)
-            : cJSON_CreateString(variable->value.text ? variable->value.text : "");
+        cJSON *value = value_to_json(&variable->value);
         if (!value || !cJSON_AddItemToObject(saved, variable->name, value)) {
+            cJSON_Delete(value);
             cJSON_Delete(root);
             snprintf(message, size, "Could not encode game state.");
             return 0;
         }
     }
-    char *json = cJSON_PrintUnformatted(root);
+    char *json = canonical_json_text(root);
     cJSON_Delete(root);
     if (!json) { snprintf(message, size, "Could not encode game state."); return 0; }
     size_t json_length = strlen(json);
@@ -587,9 +818,7 @@ static int load_game_state(Variables *variables, const char *path, char *message
     for (const cJSON *item = saved->child; item && valid; item = item->next) {
         Value value = {0};
         if (!valid_name(item->string) || find_variable(&restored, item->string)) valid = 0;
-        else if (cJSON_IsNumber(item) && isfinite(item->valuedouble)) { value.is_number = 1; value.number = item->valuedouble; }
-        else if (cJSON_IsString(item) && item->valuestring && valid_utf8((const unsigned char *)item->valuestring, strlen(item->valuestring))) value.text = copy_text(item->valuestring, strlen(item->valuestring));
-        else valid = 0;
+        else if (!validate_json_value(item, 0) || !value_from_json(item, &value)) valid = 0;
         if (valid && !value.is_number && !value.text) valid = 0;
         if (valid && !assign(&restored, item->string, &value)) valid = 0;
         value_clear(&value);
@@ -610,7 +839,7 @@ static int apply_tracker(int opcode, Variables *variables, const char *name, Val
     Variable *current = find_variable(variables, name);
     if (opcode == OP_TRACK) return assign(variables, name, value);
     if (opcode == OP_TRACKRESET) {
-        Value reset = {1, 0, NULL};
+        Value reset = {1, 0, NULL, 0, 0};
         return assign(variables, name, &reset);
     }
     if (opcode == OP_TRACKCOUNT || opcode == OP_TRACKADD) {
@@ -621,7 +850,7 @@ static int apply_tracker(int opcode, Variables *variables, const char *name, Val
         }
         double result = (current ? current->value.number : 0) + amount;
         if (!isfinite(result)) { snprintf(message, size, "Game tracker value must remain finite."); return 0; }
-        Value updated = {1, result, NULL};
+        Value updated = {1, result, NULL, 0, 0};
         return assign(variables, name, &updated);
     }
     if (!value->is_number || (current && !current->value.is_number)) {
@@ -631,8 +860,162 @@ static int apply_tracker(int opcode, Variables *variables, const char *name, Val
     double result = !current ? value->number : opcode == OP_TRACKMIN
         ? fmin(current->value.number, value->number) : fmax(current->value.number, value->number);
     if (!isfinite(result)) { snprintf(message, size, "Game tracker value must remain finite."); return 0; }
-    Value updated = {1, result, NULL};
+    Value updated = {1, result, NULL, 0, 0};
     return assign(variables, name, &updated);
+}
+
+static int collection_index(const Value *value, int limit, int allow_end, int *index, char *message, size_t size) {
+    if (!value->is_number || value->number < 0 || !isfinite(value->number) || floor(value->number) != value->number) {
+        snprintf(message, size, "List index must be a nonnegative integer.");
+        return 0;
+    }
+    if (value->number > limit || (!allow_end && value->number == limit)) {
+        snprintf(message, size, "List index is out of bounds.");
+        return 0;
+    }
+    *index = (int)value->number;
+    return 1;
+}
+
+static int assign_collection(Variables *variables, const char *name, cJSON *collection, int is_map) {
+    Value stored = {0};
+    if (!value_from_collection(collection, is_map, &stored)) return 0;
+    int ok = assign(variables, name, &stored);
+    value_clear(&stored);
+    return ok;
+}
+
+static int run_collection_instruction(int opcode, const Instruction *ins, Variables *variables, char *message, size_t size) {
+    if (opcode == OP_LIST || opcode == OP_MAP) {
+        if (!valid_name(ins->operands[0])) { snprintf(message, size, "Invalid variable name."); return 0; }
+        Value created = {0};
+        created.text = copy_text(opcode == OP_LIST ? "[]" : "{}", 2);
+        created.is_list = opcode == OP_LIST;
+        created.is_map = opcode == OP_MAP;
+        int ok = created.text && assign(variables, ins->operands[0], &created);
+        value_clear(&created);
+        return ok;
+    }
+
+    Value collection_value = {0}, index_value = {0}, key_value = {0}, item_value = {0}, stored = {0}, count_value = {0};
+    cJSON *collection = NULL;
+    int good = 0, map_operation = opcode == OP_MAPSET || opcode == OP_MAPGET || opcode == OP_MAPREMOVE || opcode == OP_MAPHAS;
+    const char *name = ins->operands[0];
+    if (!valid_name(name)) { snprintf(message, size, "Invalid variable name."); goto cleanup; }
+    int mutating = opcode == OP_LISTAPPEND || opcode == OP_LISTSET || opcode == OP_LISTREMOVE || opcode == OP_MAPSET || opcode == OP_MAPREMOVE;
+    if (mutating) {
+        Variable *target = find_variable(variables, name);
+        if (!target || (map_operation ? !target->value.is_map : !target->value.is_list)) {
+            const char *command = opcode == OP_LISTAPPEND ? "list_append" : opcode == OP_LISTSET ? "list_set" :
+                opcode == OP_LISTREMOVE ? "list_remove" : opcode == OP_MAPSET ? "map_set" : "map_remove";
+            snprintf(message, size, "%s requires a %s.", command, map_operation ? "map" : "list");
+            goto cleanup;
+        }
+        collection = parse_collection(&target->value, map_operation);
+    } else {
+        if (!resolve(ins->operands[1], variables, &collection_value, message, size)) goto cleanup;
+        if (map_operation ? !collection_value.is_map : !collection_value.is_list) {
+            snprintf(message, size, "%s requires a %s.", opcode == OP_LISTGET ? "list_get" : opcode == OP_LISTSLICE ? "list_slice" :
+                     opcode == OP_MAPGET ? "map_get" : "map_has", map_operation ? "map" : "list");
+            goto cleanup;
+        }
+        collection = parse_collection(&collection_value, map_operation);
+    }
+    if (!collection) {
+        snprintf(message, size, "Could not read %s value.", map_operation ? "map" : "list");
+        goto cleanup;
+    }
+
+    if (opcode == OP_LISTAPPEND) {
+        if (!resolve(ins->operands[1], variables, &item_value, message, size)) goto cleanup;
+        cJSON *json = value_to_json(&item_value);
+        if (!json || !cJSON_AddItemToArray(collection, json)) { cJSON_Delete(json); goto cleanup; }
+        if (!assign_collection(variables, name, collection, 0)) goto cleanup;
+        good = 1;
+    } else if (opcode == OP_LISTGET) {
+        if (!resolve(ins->operands[2], variables, &index_value, message, size)) goto cleanup;
+        int index = 0;
+        if (!collection_index(&index_value, cJSON_GetArraySize(collection), 0, &index, message, size)) goto cleanup;
+        const cJSON *item = cJSON_GetArrayItem(collection, index);
+        if (!item || !valid_name(name) || !value_from_json(item, &stored) || !assign(variables, name, &stored)) goto cleanup;
+        good = 1;
+    } else if (opcode == OP_LISTSET) {
+        if (!resolve(ins->operands[1], variables, &index_value, message, size) ||
+            !resolve(ins->operands[2], variables, &item_value, message, size)) goto cleanup;
+        int index = 0;
+        if (!collection_index(&index_value, cJSON_GetArraySize(collection), 0, &index, message, size)) goto cleanup;
+        cJSON *json = value_to_json(&item_value);
+        if (!json || !cJSON_ReplaceItemInArray(collection, index, json)) { cJSON_Delete(json); goto cleanup; }
+        if (!assign_collection(variables, name, collection, 0)) goto cleanup;
+        good = 1;
+    } else if (opcode == OP_LISTREMOVE) {
+        if (!resolve(ins->operands[1], variables, &index_value, message, size)) goto cleanup;
+        int index = 0;
+        if (!collection_index(&index_value, cJSON_GetArraySize(collection), 0, &index, message, size)) goto cleanup;
+        cJSON_DeleteItemFromArray(collection, index);
+        if (!assign_collection(variables, name, collection, 0)) goto cleanup;
+        good = 1;
+    } else if (opcode == OP_LISTSLICE) {
+        if (!valid_name(name) || !resolve(ins->operands[2], variables, &index_value, message, size) ||
+            !resolve(ins->operands[3], variables, &count_value, message, size)) goto cleanup;
+        int start = 0, count = 0, length = cJSON_GetArraySize(collection);
+        if (!collection_index(&index_value, length, 1, &start, message, size) ||
+            !collection_index(&count_value, length - start, 1, &count, message, size)) goto cleanup;
+        cJSON *slice = cJSON_CreateArray();
+        if (!slice) goto cleanup;
+        for (int position = start; position < start + count; position++) {
+            cJSON *copy = cJSON_Duplicate(cJSON_GetArrayItem(collection, position), 1);
+            if (!copy || !cJSON_AddItemToArray(slice, copy)) { cJSON_Delete(copy); cJSON_Delete(slice); goto cleanup; }
+        }
+        if (!assign_collection(variables, name, slice, 0)) { cJSON_Delete(slice); goto cleanup; }
+        cJSON_Delete(slice);
+        good = 1;
+    } else if (opcode == OP_MAPSET) {
+        if (!resolve(ins->operands[1], variables, &key_value, message, size) || !value_is_text(&key_value) ||
+            !key_value.text || !valid_utf8((const unsigned char *)key_value.text, strlen(key_value.text)) ||
+            !resolve(ins->operands[2], variables, &item_value, message, size)) {
+            if (!message[0]) snprintf(message, size, "Map keys must be text without NUL characters.");
+            goto cleanup;
+        }
+        cJSON *json = value_to_json(&item_value);
+        cJSON *existing = cJSON_GetObjectItemCaseSensitive(collection, key_value.text);
+        int updated = json && (existing
+            ? cJSON_ReplaceItemInObjectCaseSensitive(collection, key_value.text, json)
+            : cJSON_AddItemToObject(collection, key_value.text, json));
+        if (!updated) { cJSON_Delete(json); goto cleanup; }
+        if (!assign_collection(variables, name, collection, 1)) goto cleanup;
+        good = 1;
+    } else if (opcode == OP_MAPGET || opcode == OP_MAPHAS) {
+        if (!valid_name(name) || !resolve(ins->operands[2], variables, &key_value, message, size)) goto cleanup;
+        if (!value_is_text(&key_value) || !key_value.text || !valid_utf8((const unsigned char *)key_value.text, strlen(key_value.text))) {
+            snprintf(message, size, "Map keys must be text without NUL characters.");
+            goto cleanup;
+        }
+        const cJSON *found = cJSON_GetObjectItemCaseSensitive(collection, key_value.text);
+        if (opcode == OP_MAPHAS) {
+            stored.is_number = 1; stored.number = found != NULL;
+            if (!assign(variables, name, &stored)) goto cleanup;
+            good = 1;
+        } else if (!found) {
+            snprintf(message, size, "Map key does not exist.");
+        } else if (!value_from_json(found, &stored) || !assign(variables, name, &stored)) goto cleanup;
+        else good = 1;
+    } else if (opcode == OP_MAPREMOVE) {
+        if (!resolve(ins->operands[1], variables, &key_value, message, size)) goto cleanup;
+        if (!value_is_text(&key_value) || !key_value.text || !valid_utf8((const unsigned char *)key_value.text, strlen(key_value.text))) {
+            snprintf(message, size, "Map keys must be text without NUL characters.");
+            goto cleanup;
+        }
+        if (!cJSON_GetObjectItemCaseSensitive(collection, key_value.text)) { snprintf(message, size, "Map key does not exist."); goto cleanup; }
+        cJSON_DeleteItemFromObjectCaseSensitive(collection, key_value.text);
+        if (!assign_collection(variables, name, collection, 1)) goto cleanup;
+        good = 1;
+    }
+cleanup:
+    cJSON_Delete(collection);
+    value_clear(&collection_value); value_clear(&index_value); value_clear(&key_value);
+    value_clear(&item_value); value_clear(&stored); value_clear(&count_value);
+    return good;
 }
 
 static void release_instructions(Instruction *instructions, size_t count) {
@@ -669,7 +1052,7 @@ static int decode(const unsigned char *data, size_t length, Instruction **result
             position += operand_length;
         }
         int expected = arity_of(opcode);
-        if (expected < 0 || (size_t)expected != operands) { snprintf(message, size, "Invalid instruction."); goto fail; }
+        if (expected == -1 || !arity_matches(operands, expected)) { snprintf(message, size, "Invalid instruction."); goto fail; }
     }
     *result = list; *count_out = count;
     return 1;
@@ -860,16 +1243,67 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
     for (size_t client = 0; client < 16; client++) network_clients[client] = VK_INVALID_SOCKET;
     message[0] = '\0';
     if (!decode(data, length, &code, &count, message, size)) return 0;
+    size_t *scope_depths = calloc(count ? count : 1, sizeof(*scope_depths));
+    if (!scope_depths) { release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
+    size_t lexical_scope_depth = 0;
+    for (size_t i = 0; i < count; i++) {
+        scope_depths[i] = lexical_scope_depth;
+        if (code[i].opcode == OP_SCOPE) lexical_scope_depth++;
+        if (code[i].opcode == OP_ENDSCOPE) {
+            if (!lexical_scope_depth) {
+                snprintf(message, size, "end_scope has no matching scope.");
+                free(scope_depths); release_instructions(code, count); return 0;
+            }
+            lexical_scope_depth--;
+        }
+    }
+    if (lexical_scope_depth) {
+        snprintf(message, size, "scope is missing end_scope.");
+        free(scope_depths); release_instructions(code, count); return 0;
+    }
     /* collect labels; duplicates are errors */
     for (size_t i = 0; i < count; i++) if (code[i].opcode == OP_LABEL)
-        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); release_instructions(code, count); return 0; }
+        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); free(scope_depths); release_instructions(code, count); return 0; }
+    for (size_t i = 0; i < count; i++) {
+        int op = code[i].opcode;
+        if (op != OP_JUMP && op != OP_IF && op != OP_UNLESS && op != OP_UIONCLICK) continue;
+        const char *target = code[i].operands[op == OP_JUMP ? 0 : op == OP_UIONCLICK ? 1 : 1];
+        size_t destination = count;
+        for (size_t j = 0; j < count; j++)
+            if (code[j].opcode == OP_LABEL && !strcmp(code[j].operands[0], target)) { destination = j; break; }
+        if (destination < count && ((op == OP_UIONCLICK && scope_depths[destination] != 0) ||
+                (op != OP_UIONCLICK && scope_depths[i] != scope_depths[destination]))) {
+            snprintf(message, size, "Control-flow target crosses a scope boundary.");
+            free(scope_depths); release_instructions(code, count); return 0;
+        }
+    }
     Variables variables = {NULL, 0};
+    Variables *scope_stack = NULL; size_t scope_depth = 0, scope_capacity = 0;
     VKAIContext ai_context;
     vk_ai_init(&ai_context);
     int ok = 0;
     for (size_t index = 0; index < count; index++) {
         Instruction *ins = &code[index];
         int op = ins->opcode;
+        if (op == OP_SCOPE) {
+            if (scope_depth == scope_capacity) {
+                size_t capacity = scope_capacity ? scope_capacity * 2 : 4;
+                Variables *grown = realloc(scope_stack, capacity * sizeof(*scope_stack));
+                if (!grown) { snprintf(message, size, "Out of memory."); goto done; }
+                scope_stack = grown; scope_capacity = capacity;
+            }
+            Variables snapshot = {NULL, 0};
+            if (!variables_copy(&variables, &snapshot)) { snprintf(message, size, "Out of memory."); goto done; }
+            scope_stack[scope_depth++] = snapshot;
+            continue;
+        }
+        if (op == OP_ENDSCOPE) {
+            if (!scope_depth) { snprintf(message, size, "end_scope has no matching scope."); goto done; }
+            variables_clear(&variables);
+            variables = scope_stack[--scope_depth];
+            memset(&scope_stack[scope_depth], 0, sizeof(*scope_stack));
+            continue;
+        }
         if (op == OP_IMPORT) {
             if (ins->count != 1 || strcmp(ins->operands[0], "ui") || imported_ui || ui_count) { snprintf(message, size, "Place one 'import ui' before all UI instructions."); goto done; }
             imported_ui = 1;
@@ -887,7 +1321,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (!script_role) { snprintf(message, size, "Declare server_script or local_script before networking."); goto done; }
             if (op == OP_NETPEERCOUNT) {
                 if (!valid_name(ins->operands[0])) { snprintf(message, size, "Invalid variable name for net_peer_count."); goto done; }
-                Value count_value = {1, (double)(network_client_count + (network_socket != VK_INVALID_SOCKET ? 1 : 0)), NULL};
+                Value count_value = {1, (double)(network_client_count + (network_socket != VK_INVALID_SOCKET ? 1 : 0)), NULL, 0, 0};
                 if (!assign(&variables, ins->operands[0], &count_value)) goto done;
                 continue;
             }
@@ -898,7 +1332,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (op == OP_NETLISTENMULTI) {
                 Value host = {0}, port = {0}, client_count = {0};
                 int good = resolve(ins->operands[0], &variables, &host, message, size) && resolve(ins->operands[1], &variables, &port, message, size) && resolve(ins->operands[2], &variables, &client_count, message, size);
-                if (!good || host.is_number || !host.text || !host.text[0] || strlen(host.text) > 255 || !port.is_number || port.number < 1 || port.number > 65535 || floor(port.number) != port.number || !client_count.is_number || client_count.number < 2 || client_count.number > 16 || floor(client_count.number) != client_count.number) {
+                if (!good || !value_is_text(&host) || !host.text || !host.text[0] || strlen(host.text) > 255 || !port.is_number || port.number < 1 || port.number > 65535 || floor(port.number) != port.number || !client_count.is_number || client_count.number < 2 || client_count.number > 16 || floor(client_count.number) != client_count.number) {
                     value_clear(&host); value_clear(&port); value_clear(&client_count);
                     snprintf(message, size, "net_listen_multi needs an address, port 1 to 65535, and client count 2 to 16."); goto done;
                 }
@@ -924,7 +1358,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (op == OP_NETLISTEN || op == OP_NETCONNECT) {
                 Value host = {0}, port = {0};
                 int good = resolve(ins->operands[0], &variables, &host, message, size) && resolve(ins->operands[1], &variables, &port, message, size);
-                if (!good || host.is_number || !host.text || !host.text[0] || strlen(host.text) > 255 || port.is_number == 0 || port.number < 1 || port.number > 65535 || floor(port.number) != port.number) {
+                if (!good || !value_is_text(&host) || !host.text || !host.text[0] || strlen(host.text) > 255 || port.is_number == 0 || port.number < 1 || port.number > 65535 || floor(port.number) != port.number) {
                     value_clear(&host); value_clear(&port);
                     snprintf(message, size, "Network address must be nonempty text and port must be an integer from 1 to 65535.");
                     goto done;
@@ -957,7 +1391,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (!valid_name(ins->operands[0])) { snprintf(message, size, "Invalid variable name for net_receive."); goto done; }
                 char *text = vk_game_receive_message(network_socket);
                 if (!text) { snprintf(message, size, "Could not receive a valid UTF-8 message within 16 KiB."); goto done; }
-                Value received = {0, 0, text};
+                Value received = {0, 0, text, 0, 0};
                 if (!assign(&variables, ins->operands[0], &received)) { value_clear(&received); goto done; }
                 continue;
             }
@@ -997,7 +1431,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (client == network_client_count) { snprintf(message, size, "Could not identify the client message source."); goto done; }
                 char *text = vk_game_receive_message(network_clients[client]);
                 if (!text) { snprintf(message, size, "Could not receive a valid UTF-8 message within 16 KiB."); goto done; }
-                Value sender = {1, (double)client + 1, NULL}, received = {0, 0, text};
+                Value sender = {1, (double)client + 1, NULL, 0, 0}, received = {0, 0, text, 0, 0};
                 if (!assign(&variables, ins->operands[0], &sender) || !assign(&variables, ins->operands[1], &received)) { value_clear(&received); goto done; }
                 continue;
             }
@@ -1018,7 +1452,14 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             network_client_count = 0;
             continue;
         }
-        if (op == OP_HALT) break;
+        if (op == OP_HALT) {
+            while (scope_depth) {
+                variables_clear(&variables);
+                variables = scope_stack[--scope_depth];
+                memset(&scope_stack[scope_depth], 0, sizeof(*scope_stack));
+            }
+            break;
+        }
         if (op == OP_LABEL) continue;
         Value value = {0}, replacement = {0};
         if (op == OP_JUMP || op == OP_IF || op == OP_UNLESS) {
@@ -1037,7 +1478,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (!((last_ui_op >= OP_UILABEL && last_ui_op <= OP_UIINPUT) || (last_ui_op >= OP_UIBOX3D && last_ui_op <= OP_UIPLANE3D) || last_ui_op == OP_UIMESH3D)) { snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
                 Value identifier = {0};
                 if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
-                if (identifier.is_number || !identifier.text || !identifier.text[0]) { value_clear(&identifier); snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
+                if (!value_is_text(&identifier) || !identifier.text || !identifier.text[0]) { value_clear(&identifier); snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
                 for (size_t id = 0; id < ui_id_count; id++) if (!strcmp(ui_ids[id], identifier.text)) { value_clear(&identifier); snprintf(message, size, "ui_id needs a unique nonempty id after a control or 3D object."); goto done; }
                 if (!grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_callbacks, &ui_id_capacity, ui_id_count)) { value_clear(&identifier); goto done; }
                 ui_ids[ui_id_count] = identifier.text;
@@ -1049,7 +1490,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 Value identifier = {0};
                 if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
                 size_t id = 0;
-                while (id < ui_id_count && (identifier.is_number || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
+                while (id < ui_id_count && (!value_is_text(&identifier) || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
                 value_clear(&identifier);
                 if (id == ui_id_count || (ui_id_types[id] != OP_UILABEL && ui_id_types[id] != OP_UIINPUT) || !find_variable(&variables, ins->operands[1])) { snprintf(message, size, "ui_bind needs an existing label or input id and defined variable name."); goto done; }
                 last_ui_op = OP_UIBIND;
@@ -1057,7 +1498,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 Value identifier = {0};
                 if (!resolve(ins->operands[0], &variables, &identifier, message, size)) goto done;
                 size_t id = 0;
-                while (id < ui_id_count && (identifier.is_number || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
+                while (id < ui_id_count && (!value_is_text(&identifier) || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
                 value_clear(&identifier);
                 int label_found = 0;
                 for (size_t j = 0; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[j].operands[0], ins->operands[1])) { label_found = 1; break; }
@@ -1088,7 +1529,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     Value identifier = {0}, duration = {0};
                     int good = resolve(ins->operands[0], &variables, &identifier, message, size) && resolve(ins->operands[1], &variables, &duration, message, size);
                     size_t id = 0;
-                    while (good && id < ui_id_count && (identifier.is_number || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
+                    while (good && id < ui_id_count && (!value_is_text(&identifier) || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
                     if (!good || id == ui_id_count || !((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D) || !duration.is_number || duration.number < 0.1 || duration.number > 3600) {
                         snprintf(message, size, "ui_spin3d needs a 3D object id and duration from 0.1 to 3600 seconds.");
                         value_clear(&identifier); value_clear(&duration); goto done;
@@ -1111,7 +1552,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     if (good && op == OP_UIPLANE3D && (parts[3].number <= 0 || parts[4].number <= 0)) { snprintf(message, size, "3D plane dimensions must be positive."); good = 0; }
                     if (good && op >= OP_UIBOX3D && op <= OP_UIPLANE3D) {
                         const char *color = parts[ins->count - 1].text;
-                        int valid = !parts[ins->count - 1].is_number && color && strlen(color) == 7 && color[0] == '#';
+                        int valid = value_is_text(&parts[ins->count - 1]) && color && strlen(color) == 7 && color[0] == '#';
                         for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid = 0;
                         if (!valid) { snprintf(message, size, "3D primitive color must use #RRGGBB."); good = 0; }
                     }
@@ -1143,13 +1584,13 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 for (size_t k = 0; k < ins->count && good; k++) good = resolve(ins->operands[k], &variables, &parts[k], message, size);
                 if (op == OP_UIRECT2D || op == OP_UICIRCLE2D) {
                     Value *identifier = &parts[0];
-                    if (good && (identifier->is_number || !identifier->text || !identifier->text[0])) { snprintf(message, size, "2D object ids must be unique nonempty text."); good = 0; }
+                    if (good && (!value_is_text(identifier) || !identifier->text || !identifier->text[0])) { snprintf(message, size, "2D object ids must be unique nonempty text."); good = 0; }
                     for (size_t k = 0; good && k < ui_id_count; k++) if (!strcmp(ui_ids[k], identifier->text)) { snprintf(message, size, "2D object ids must be unique nonempty text."); good = 0; }
                     size_t numeric_count = op == OP_UIRECT2D ? 4 : 3;
                     for (size_t k = 1; k <= numeric_count && good; k++) if (!parts[k].is_number || parts[k].number < 0 || parts[k].number > 10000) { snprintf(message, size, "2D object coordinates and sizes must be numbers from 0 to 10000."); good = 0; }
                     if (good && (parts[3].number < 1 || (op == OP_UIRECT2D && parts[4].number < 1))) { snprintf(message, size, "2D object dimensions must be positive."); good = 0; }
                     const char *color = parts[ins->count - 1].text;
-                    int valid_color = good && !parts[ins->count - 1].is_number && color && strlen(color) == 7 && color[0] == '#';
+                    int valid_color = good && value_is_text(&parts[ins->count - 1]) && color && strlen(color) == 7 && color[0] == '#';
                     for (size_t digit = 1; valid_color && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid_color = 0;
                     if (good && !valid_color) { snprintf(message, size, "2D object color must use #RRGGBB."); good = 0; }
                     if (good && !grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_callbacks, &ui_id_capacity, ui_id_count)) good = 0;
@@ -1162,9 +1603,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 } else {
                     Value *identifier = &parts[0];
                     size_t id = 0;
-                    while (good && id < ui_id_count && (identifier->is_number || strcmp(ui_ids[id], identifier->text ? identifier->text : ""))) id++;
+                    while (good && id < ui_id_count && (!value_is_text(identifier) || strcmp(ui_ids[id], identifier->text ? identifier->text : ""))) id++;
                     if (!good || id == ui_id_count || (ui_id_types[id] != OP_UIRECT2D && ui_id_types[id] != OP_UICIRCLE2D)) { snprintf(message, size, "2D motion instructions need an existing object id."); good = 0; }
-                    if (good && op == OP_UIKEYMOVE2D && (parts[1].is_number || !parts[1].text || !parts[1].text[0] || strlen(parts[1].text) > 16)) { snprintf(message, size, "2D movement keys must be text of 1 to 16 characters."); good = 0; }
+                    if (good && op == OP_UIKEYMOVE2D && (!value_is_text(&parts[1]) || !parts[1].text || !parts[1].text[0] || strlen(parts[1].text) > 16)) { snprintf(message, size, "2D movement keys must be text of 1 to 16 characters."); good = 0; }
                     size_t start = op == OP_UIVELOCITY2D ? 1 : 2;
                     for (size_t k = start; k < ins->count && good; k++) if (!parts[k].is_number || parts[k].number < -10000 || parts[k].number > 10000) { snprintf(message, size, "2D movement values must be numbers from -10000 to 10000."); good = 0; }
                     if (good && op == OP_UIKEYMOVE2D) for (char *key = parts[1].text; *key; key++) *key = (char)tolower((unsigned char)*key);
@@ -1210,7 +1651,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     size_t operand_count = callback_op == OP_UIREMOVE3D ? 1 : action3d ? 4 : 3;
                     for (size_t operand = 0; operand < operand_count && good; operand++) if (code[callback].operands[operand][0] != '$') good = resolve(code[callback].operands[operand], &variables, &parts[operand], message, size);
                     size_t object_id = 0;
-                    while (good && object_id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[object_id], parts[0].text ? parts[0].text : ""))) object_id++;
+                    while (good && object_id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[object_id], parts[0].text ? parts[0].text : ""))) object_id++;
                     int valid_type = code[callback].operands[0][0] == '$' || (object_id < ui_id_count && (action3d ? ((ui_id_types[object_id] >= OP_UIBOX3D && ui_id_types[object_id] <= OP_UIPLANE3D) || ui_id_types[object_id] == OP_UIMESH3D) : (ui_id_types[object_id] == OP_UIRECT2D || ui_id_types[object_id] == OP_UICIRCLE2D)));
                     if (!good || !valid_type) {
                         snprintf(message, size, action3d ? "3D callback action needs an existing 3D object id and numeric values." : "Frame callback action needs an existing 2D object id and numeric values.");
@@ -1241,7 +1682,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 has_gravity2d = good;
             } else if (op == OP_UIPHYSICS2D) {
                 size_t id = 0;
-                while (good && id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
+                while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 if (!good || id == ui_id_count || (ui_id_types[id] != OP_UIRECT2D && ui_id_types[id] != OP_UICIRCLE2D) || !parts[1].is_number || parts[1].number < 0 || parts[1].number > 10000 || !parts[2].is_number || parts[2].number < 0 || parts[2].number > 1) {
                     snprintf(message, size, "ui_physics2d needs an object id, mass from 0 to 10000, and restitution from 0 to 1."); good = 0;
                 }
@@ -1258,9 +1699,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             int good = 1;
             for (size_t part = 0; part < 6 && good; part++) good = resolve(ins->operands[part], &variables, &parts[part], message, size);
             const char *color = parts[5].text;
-            int valid_color = good && !parts[5].is_number && color && strlen(color) == 7 && color[0] == '#';
+            int valid_color = good && value_is_text(&parts[5]) && color && strlen(color) == 7 && color[0] == '#';
             for (size_t digit = 1; valid_color && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid_color = 0;
-            if (good && (parts[0].is_number || !parts[0].text || !parts[0].text[0] || !valid_color)) { snprintf(message, size, "ui_mesh3d needs a model path and #RRGGBB color."); good = 0; }
+            if (good && (!value_is_text(&parts[0]) || !parts[0].text || !parts[0].text[0] || !valid_color)) { snprintf(message, size, "ui_mesh3d needs a model path and #RRGGBB color."); good = 0; }
             for (size_t part = 1; part <= 4 && good; part++) if (!parts[part].is_number || fabs(parts[part].number) > 10000 || (part == 4 && parts[part].number <= 0)) { snprintf(message, size, "ui_mesh3d needs numeric coordinates and a positive scale up to 10000."); good = 0; }
             for (size_t part = 0; part < 6; part++) value_clear(&parts[part]);
             if (!good) goto done;
@@ -1287,36 +1728,36 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 }
                 if (op == OP_UIVOXELCONTROLS3D && valid) valid = parts[0].number > 0 && parts[0].number <= 10;
                 const char *color = parts[ins->count - 1].text;
-                valid = valid && !parts[ins->count - 1].is_number && color && strlen(color) == 7 && color[0] == '#';
+                valid = valid && value_is_text(&parts[ins->count - 1]) && color && strlen(color) == 7 && color[0] == '#';
                 for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid = 0;
                 if (!valid) { snprintf(message, size, op == OP_UIVOXEL3D ? "ui_voxel3d needs integer coordinates and a #RRGGBB color." : "ui_voxel_controls3d needs a step from 0 to 10 and a #RRGGBB color."); good = 0; }
             } else if (op == OP_UIREMOVE3D) {
                 size_t id = 0;
-                while (good && id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
+                while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 if (!good || id == ui_id_count || !((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D)) { snprintf(message, size, "ui_remove3d needs an existing 3D object id."); good = 0; }
             } else if (op == OP_UIFOLLOW3D) {
                 size_t first = 0, target = 0;
-                while (good && first < ui_id_count && (parts[0].is_number || strcmp(ui_ids[first], parts[0].text ? parts[0].text : ""))) first++;
-                while (good && target < ui_id_count && (parts[1].is_number || strcmp(ui_ids[target], parts[1].text ? parts[1].text : ""))) target++;
+                while (good && first < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[first], parts[0].text ? parts[0].text : ""))) first++;
+                while (good && target < ui_id_count && (!value_is_text(&parts[1]) || strcmp(ui_ids[target], parts[1].text ? parts[1].text : ""))) target++;
                 int valid_first = first < ui_id_count && ((ui_id_types[first] >= OP_UIBOX3D && ui_id_types[first] <= OP_UIPLANE3D) || ui_id_types[first] == OP_UIMESH3D);
                 int valid_target = target < ui_id_count && ((ui_id_types[target] >= OP_UIBOX3D && ui_id_types[target] <= OP_UIPLANE3D) || ui_id_types[target] == OP_UIMESH3D);
                 if (!good || !valid_first || !valid_target || first == target || !parts[2].is_number || parts[2].number < 0 || parts[2].number > 10000) { snprintf(message, size, "ui_follow3d needs two different 3D object ids and speed from 0 to 10000."); good = 0; }
             } else if (op == OP_UIANIMATE3D) {
                 size_t id = 0;
-                while (good && id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
+                while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 int valid = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D);
                 for (size_t component = 1; component <= 3 && valid; component++) valid = parts[component].is_number && fabs(parts[component].number) <= 10000;
                 valid = valid && parts[4].is_number && parts[4].number >= 0.1 && parts[4].number <= 3600;
                 if (!valid) { snprintf(message, size, "ui_animate3d needs a 3D object id, three offsets, and duration from 0.1 to 3600 seconds."); good = 0; }
             } else if (op == OP_UIKEYMOVE3D) {
                 size_t id = 0;
-                while (good && id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
-                int valid = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D) && !parts[1].is_number && parts[1].text && parts[1].text[0] && strlen(parts[1].text) <= 16;
+                while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
+                int valid = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D) && value_is_text(&parts[1]) && parts[1].text && parts[1].text[0] && strlen(parts[1].text) <= 16;
                 for (size_t component = 2; component < 5 && valid; component++) valid = parts[component].is_number && fabs(parts[component].number) <= 10000;
                 if (!valid) { snprintf(message, size, "ui_keymove3d needs a 3D object id, key, and three numeric movement values."); good = 0; }
             } else if (op == OP_UIPHYSICS3D || op == OP_UIVELOCITY3D) {
                 size_t id = 0;
-                while (good && id < ui_id_count && (parts[0].is_number || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
+                while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 int valid_object = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D);
                 if (op == OP_UIVELOCITY3D) {
                     if (!valid_object || !parts[1].is_number || !parts[2].is_number || !parts[3].is_number || fabs(parts[1].number) > 10000 || fabs(parts[2].number) > 10000 || fabs(parts[3].number) > 10000) { snprintf(message, size, "ui_velocity3d needs a 3D object id and three numeric velocity components."); good = 0; }
@@ -1333,7 +1774,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         if (op == OP_UICOLOR) {
             if (ui_count == 0) { snprintf(message, size, "Create a window before setting a UI color."); goto done; }
             if (!resolve(ins->operands[0], &variables, &value, message, size)) goto done;
-            int valid = !value.is_number && value.text && strlen(value.text) == 7 && value.text[0] == '#';
+            int valid = value_is_text(&value) && value.text && strlen(value.text) == 7 && value.text[0] == '#';
             for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)value.text[digit])) valid = 0;
             value_clear(&value);
             if (!valid) { snprintf(message, size, "ui_color expects a #RRGGBB color."); goto done; }
@@ -1346,13 +1787,13 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             int good = 1;
             for (size_t k = 0; k < ins->count && good; k++) good = resolve(ins->operands[k], &variables, &parts[k], message, size);
             if (good && (op == OP_UISHORTCUT || op == OP_UIKEYNOTE)) {
-                size_t n = parts[0].is_number || !parts[0].text ? 0 : strlen(parts[0].text);
+                size_t n = !value_is_text(&parts[0]) || !parts[0].text ? 0 : strlen(parts[0].text);
                 if (n < 1 || n > 40) { snprintf(message, size, "The shortcut key must be text of 1 to 40 characters."); good = 0; }
             }
-            if (good && op == OP_UISHORTCUT && parts[1].is_number) { snprintf(message, size, "The shortcut message must be text."); good = 0; }
-            if (good && op == OP_UISOUND && (parts[0].is_number || !parts[0].text || !parts[0].text[0])) { snprintf(message, size, "The sound path must be nonempty text."); good = 0; }
+            if (good && op == OP_UISHORTCUT && !value_is_text(&parts[1])) { snprintf(message, size, "The shortcut message must be text."); good = 0; }
+            if (good && op == OP_UISOUND && (!value_is_text(&parts[0]) || !parts[0].text || !parts[0].text[0])) { snprintf(message, size, "The sound path must be nonempty text."); good = 0; }
             if (good && op == OP_UIKEYBOARD) {
-                int named = !parts[0].is_number && parts[0].text && (!strcasecmp(parts[0].text, "piano") || !strcasecmp(parts[0].text, "guitar"));
+                int named = value_is_text(&parts[0]) && parts[0].text && (!strcasecmp(parts[0].text, "piano") || !strcasecmp(parts[0].text, "guitar"));
                 if (!named || !parts[1].is_number || parts[1].number < 0 || parts[1].number > 111 || floor(parts[1].number) != parts[1].number) { snprintf(message, size, "Use piano or guitar and a base MIDI note from 0 to 111."); good = 0; }
             }
             if (good && op == OP_UIAUTOTURN) {
@@ -1361,7 +1802,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             }
             if (good && (op == OP_UINOTE || op == OP_UIKEYNOTE)) {
                 size_t s = op == OP_UIKEYNOTE ? 1 : 0;
-                int named = !parts[s].is_number && parts[s].text && (!strcasecmp(parts[s].text, "piano") || !strcasecmp(parts[s].text, "guitar"));
+                int named = value_is_text(&parts[s]) && parts[s].text && (!strcasecmp(parts[s].text, "piano") || !strcasecmp(parts[s].text, "guitar"));
                 if (!named || !parts[s + 1].is_number || parts[s + 1].number < 0 || parts[s + 1].number > 127 || floor(parts[s + 1].number) != parts[s + 1].number ||
                         !parts[s + 2].is_number || parts[s + 2].number < 0.05 || parts[s + 2].number > 10) { snprintf(message, size, "Use piano or guitar, MIDI note 0 to 127, and duration 0.05 to 10 seconds."); good = 0; }
             }
@@ -1409,7 +1850,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 value_clear(&value);
             } else {
                 if (!resolve(ins->operands[0], &variables, &value, message, size)) goto done;
-                if (value.is_number || !value.text) { value_clear(&value); snprintf(message, size, "terminal_run requires a text keyword. Use help, date, or pwd."); goto done; }
+                if (!value_is_text(&value) || !value.text) { value_clear(&value); snprintf(message, size, "terminal_run requires a text keyword. Use help, date, or pwd."); goto done; }
                 if (!strcasecmp(value.text, "help")) {
                     const char *help = "Available terminal_run keywords: date, help, pwd. Use terminal_echo to print text.";
                     line = copy_text(help, strlen(help));
@@ -1441,10 +1882,10 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             Value fields[4] = {{0}};
             int good = 1;
             for (size_t field = 0; field < 4 && good; field++) good = resolve(ins->operands[field], &variables, &fields[field], message, size);
-            if (good && (fields[0].is_number || !fields[0].text || !fields[0].text[0] ||
-                         fields[1].is_number || !fields[1].text || !fields[1].text[0] ||
-                         (!fields[2].is_number && (!fields[2].text || !fields[2].text[0])) ||
-                         fields[3].is_number || !fields[3].text || !fields[3].text[0])) {
+            if (good && (!value_is_text(&fields[0]) || !fields[0].text || !fields[0].text[0] ||
+                         !value_is_text(&fields[1]) || !fields[1].text || !fields[1].text[0] ||
+                         (!fields[2].is_number && (!value_is_text(&fields[2]) || !fields[2].text || !fields[2].text[0])) ||
+                         !value_is_text(&fields[3]) || !fields[3].text || !fields[3].text[0])) {
                 snprintf(message, size, "cite expects nonempty author, title, year, and URL fields.");
                 good = 0;
             }
@@ -1477,7 +1918,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             Value first = {0}, second = {0};
             int good = resolve(ins->operands[0], &variables, &first, message, size) &&
                        resolve(ins->operands[1], &variables, &second, message, size);
-            if (good && (first.is_number || second.is_number || !first.text || !second.text)) {
+            if (good && (!value_is_text(&first) || !value_is_text(&second) || !first.text || !second.text)) {
                 snprintf(message, size, "AI command operands must be text.");
                 good = 0;
             }
@@ -1512,8 +1953,8 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         if (op == OP_SAVE || op == OP_LOAD) {
             Value path = {0};
             int good = resolve(ins->operands[0], &variables, &path, message, size);
-            if (good && (path.is_number || !path.text || !path.text[0])) {
-                snprintf(message, size, "Game save paths must be nonempty text.");
+            if (good && !value_is_text(&path)) {
+                snprintf(message, size, "Game save paths must be text.");
                 good = 0;
             }
             if (good) good = op == OP_SAVE
@@ -1531,18 +1972,31 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (!good) goto done;
             continue;
         }
+        if ((op >= OP_LIST && op <= OP_LISTSLICE) || (op >= OP_MAP && op <= OP_MAPHAS)) {
+            if (!run_collection_instruction(op, ins, &variables, message, size)) goto done;
+            continue;
+        }
         const char *name = ins->operands[0];
         if (!valid_name(name)) { snprintf(message, size, "Invalid variable name."); goto done; }
         Variable *original = find_variable(&variables, name);
         if (ins->count > 1 && !resolve(ins->operands[1], &variables, &value, message, size)) goto done;
-        if (op == OP_TEXT) { char *t = value_text(&value); value_clear(&value); if (!t) goto done; Value stored = {0, 0, t}; if (!assign(&variables, name, &stored)) goto done; continue; }
+        if (op == OP_TEXT) { char *t = value_text(&value); value_clear(&value); if (!t) goto done; Value stored = {0, 0, t, 0, 0}; if (!assign(&variables, name, &stored)) goto done; continue; }
         if (op == OP_SET) { if (!assign(&variables, name, &value)) { value_clear(&value); goto done; } continue; }
+        if (op == OP_FORMAT) {
+            if (!value_is_text(&value)) { value_clear(&value); snprintf(message, size, "format template must be text."); goto done; }
+            char *formatted = format_template(value.text ? value.text : "", &variables, message, size);
+            value_clear(&value);
+            if (!formatted) goto done;
+            Value stored = {0, 0, formatted, 0, 0};
+            if (!assign(&variables, name, &stored)) { value_clear(&stored); goto done; }
+            continue;
+        }
         if (op == OP_AIASK) {
-            if (value.is_number || !value.text) { value_clear(&value); snprintf(message, size, "ai_ask requires a text question."); goto done; }
+            if (!value_is_text(&value) || !value.text) { value_clear(&value); snprintf(message, size, "ai_ask requires a text question."); goto done; }
             char *answer = vk_ai_ask(&ai_context, value.text, message, size);
             value_clear(&value);
             if (!answer) goto done;
-            Value stored = {0, 0, answer};
+            Value stored = {0, 0, answer, 0, 0};
             if (!assign(&variables, name, &stored)) { value_clear(&stored); goto done; }
             continue;
         }
@@ -1552,7 +2006,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (!resolve(ins->operands[2], &variables, &maximum, message, size)) { value_clear(&value); goto done; }
             if (!original->value.is_number || !value.is_number || !maximum.is_number) { snprintf(message, size, "Numeric operation requires numbers."); value_clear(&value); value_clear(&maximum); goto done; }
             if (value.number > maximum.number) { snprintf(message, size, "clamp requires minimum not greater than maximum."); value_clear(&value); value_clear(&maximum); goto done; }
-            Value bounded = {1, fmax(value.number, fmin(original->value.number, maximum.number)), NULL};
+            Value bounded = {1, fmax(value.number, fmin(original->value.number, maximum.number)), NULL, 0, 0};
             value_clear(&value); value_clear(&maximum);
             if (!assign(&variables, name, &bounded)) goto done;
             continue;
@@ -1562,18 +2016,86 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         char *original_text = value_text(&original->value), *operand_text = ins->count > 1 ? value_text(&value) : NULL;
         if (!original_text || (ins->count > 1 && !operand_text)) { free(original_text); free(operand_text); value_clear(&value); goto done; }
         if (op == OP_ISNUM) { result.is_number = 1; result.number = original->value.is_number; }
-        else if (op == OP_ISTEXT) { result.is_number = 1; result.number = !original->value.is_number; }
-        else if (op == OP_EMPTY) { result.is_number = 1; result.number = original_text[0] == '\0'; }
-        else if (op == OP_CONCAT) { size_t a = strlen(original_text), b = strlen(operand_text); result.text = malloc(a + b + 1); if (result.text) { memcpy(result.text, original_text, a); memcpy(result.text + a, operand_text, b + 1); } }
+        else if (op == OP_ISTEXT) { result.is_number = 1; result.number = value_is_text(&original->value); }
+        else if (op == OP_ISLIST) { result.is_number = 1; result.number = original->value.is_list; }
+        else if (op == OP_ISMAP) { result.is_number = 1; result.number = original->value.is_map; }
+        else if (op == OP_EMPTY) {
+            result.is_number = 1;
+            if (original->value.is_list || original->value.is_map) {
+                int count = collection_size(&original->value);
+                if (count < 0) {
+                    snprintf(message, size, "Could not read collection value.");
+                    free(original_text); free(operand_text); value_clear(&value); goto done;
+                }
+                result.number = count == 0;
+            } else result.number = original_text[0] == '\0';
+        }
+        else if (op == OP_CONCAT) {
+            Buffer joined = {0};
+            int good = buffer_append(&joined, original_text, strlen(original_text));
+            for (size_t operand = 1; operand < ins->count && good; operand++) {
+                Value piece = {0};
+                const char *piece_text = operand_text;
+                char *owned_text = NULL;
+                if (operand > 1) {
+                    if (!resolve(ins->operands[operand], &variables, &piece, message, size)) {
+                        good = 0;
+                    } else {
+                        owned_text = value_text(&piece);
+                        piece_text = owned_text;
+                        if (!piece_text) good = 0;
+                    }
+                }
+                if (good) good = buffer_append(&joined, piece_text, strlen(piece_text));
+                free(owned_text);
+                value_clear(&piece);
+            }
+            if (good) good = buffer_append(&joined, "", 1);
+            if (good) result.text = (char *)joined.data;
+            else free(joined.data);
+        }
         else if (op == OP_UPPER || op == OP_LOWER) result.text = case_convert(original_text, op == OP_UPPER);
-        else if (op == OP_LENGTH) { result.is_number = 1; result.number = (double)utf16_length(original_text); }
+        else if (op == OP_LENGTH) {
+            result.is_number = 1;
+            if (original->value.is_list || original->value.is_map) {
+                int count = collection_size(&original->value);
+                if (count < 0) {
+                    snprintf(message, size, "Could not read collection value.");
+                    free(original_text); free(operand_text); value_clear(&value); goto done;
+                }
+                result.number = (double)count;
+            } else result.number = (double)utf16_length(original_text);
+        }
         else if (op == OP_TRIM) {
             const char *s = original_text; const char *e = s + strlen(s);
             while (s < e && (*s == ' ' || *s == '\t' || *s == '\n' || *s == '\r' || *s == '\v' || *s == '\f')) s++;
             while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\n' || e[-1] == '\r' || e[-1] == '\v' || e[-1] == '\f')) e--;
             result.text = copy_text(s, (size_t)(e - s));
         }
-        else if (op == OP_CONTAINS) { result.is_number = 1; result.number = operand_text[0] && strstr(original_text, operand_text) != NULL; }
+        else if (op == OP_CONTAINS) {
+            result.is_number = 1;
+            if (original->value.is_list) {
+                cJSON *array = parse_collection(&original->value, 0);
+                cJSON *needle = value_to_json(&value);
+                if (!array || !needle) {
+                    cJSON_Delete(array); cJSON_Delete(needle);
+                    snprintf(message, size, "Could not inspect list value.");
+                    free(original_text); free(operand_text); value_clear(&value); goto done;
+                }
+                result.number = 0;
+                for (const cJSON *item = array ? array->child : NULL; item; item = item->next)
+                    if (needle && cJSON_Compare(item, needle, 1)) { result.number = 1; break; }
+                cJSON_Delete(array); cJSON_Delete(needle);
+            } else if (original->value.is_map) {
+                cJSON *map = parse_collection(&original->value, 1);
+                if (!map) {
+                    snprintf(message, size, "Could not inspect map value.");
+                    free(original_text); free(operand_text); value_clear(&value); goto done;
+                }
+                result.number = value_is_text(&value) && value.text && map && cJSON_GetObjectItemCaseSensitive(map, value.text) != NULL;
+                cJSON_Delete(map);
+            } else result.number = operand_text[0] && strstr(original_text, operand_text) != NULL;
+        }
         else if (op == OP_ENCODE || op == OP_DECODE) {
             vkc_buf transformed = {0};
             if (!vkc_transform(op == OP_ENCODE, operand_text, (const uint8_t *)original_text, strlen(original_text), 1, &transformed, message, size)) { free(original_text); free(operand_text); value_clear(&value); goto done; }
@@ -1598,7 +2120,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             free(with);
         }
         else if (op == OP_EQ || op == OP_NE) {
-            int same = original->value.is_number == value.is_number && (value.is_number ? original->value.number == value.number : !strcmp(original_text, operand_text));
+            int same = original->value.is_number == value.is_number && original->value.is_list == value.is_list &&
+                original->value.is_map == value.is_map &&
+                (value.is_number ? original->value.number == value.number : !strcmp(original_text, operand_text));
             result.is_number = 1; result.number = (op == OP_EQ) == same;
         }
         else handled = 0;
@@ -1631,7 +2155,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             default: snprintf(message, size, "Invalid instruction."); goto done;
         }
         if (!isfinite(answer)) { snprintf(message, size, "The result is not a finite number."); goto done; }
-        Value stored = {1, answer, NULL};
+        Value stored = {1, answer, NULL, 0, 0};
         if (!assign(&variables, name, &stored)) goto done;
     }
     ok = 1;
@@ -1650,6 +2174,9 @@ done:
     free(ui_id_callbacks);
     for (size_t i = 0; i < variables.count; i++) { free(variables.items[i].name); value_clear(&variables.items[i].value); }
     free(variables.items);
+    for (size_t i = 0; i < scope_depth; i++) variables_clear(&scope_stack[i]);
+    free(scope_stack);
+    free(scope_depths);
     release_instructions(code, count);
     return ok;
 }

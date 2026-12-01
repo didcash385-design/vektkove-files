@@ -3,7 +3,7 @@
 #define OutputDir GetEnv("VK_OUTPUT_DIR")
 #define Version GetEnv("VK_VERSION")
 #if Version == ""
-#define Version "1.7.0"
+#define Version "1.8.0"
 #endif
 
 [Setup]

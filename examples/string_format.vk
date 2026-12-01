@@ -1,0 +1,8 @@
+text player "Ada"
+set score 42
+text summary ""
+concat summary "Player: " $player " | score=" $score
+format greeting "Hello, {player}! Score: {score}. {{ready}}"
+out $summary
+out $greeting
+halt

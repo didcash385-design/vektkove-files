@@ -24,7 +24,9 @@ VKUIMesh3D,
 		VKAIConfigure, VKTrain, VKAIClear, VKAIAsk,
 		VKUIKeyMove3D, VKUIVoxel3D, VKUIVoxelControls3D, VKUIRemove3D, VKUIFollow3D, VKUIAnimate3D, VKClamp, VKNetPeerCount,
 		VKTrack, VKTrackAdd, VKTrackCount, VKTrackMin, VKTrackMax, VKTrackReset, VKSave, VKLoad,
-		VKUIOnClick
+		VKUIOnClick,
+		VKList, VKListAppend, VKListGet, VKListSet, VKListRemove, VKListSlice,
+		VKIsList, VKIsMap, VKMap, VKMapSet, VKMapGet, VKMapRemove, VKMapHas, VKFormat, VKScope, VKEndScope
 };
 
 @interface VKEngine : NSObject

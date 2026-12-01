@@ -1,4 +1,4 @@
-# Vektkove 1.7.0 Manual
+# Vektkove 1.8.0 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -51,7 +51,7 @@ out $total
 halt
 ```
 
-Numbers are finite double-precision values. Numeric booleans use `1` for true and `0` for false. In a branch, zero and empty text are false; nonzero numbers and nonempty text are true. Numeric comparisons require numbers. Equality and inequality compare values directly.
+Numbers are finite double-precision values. Numeric booleans use `1` for true and `0` for false. In a branch, zero, empty text, empty lists, and empty maps are false; nonzero numbers, nonempty text, and nonempty collections are true. Numeric comparisons require numbers. Equality and inequality compare values directly.
 
 Labels are destinations, not variables. Define a label with `label name`; branch with `jump name`, `if value name`, or `unless value name`. Labels may be declared before or after their use. A jump to a missing label is an error. Loops are allowed but are subject to the execution limit.
 
@@ -74,6 +74,21 @@ The spellings in the first column are the canonical instructions. Other listed n
 | `track_reset` | name | Reset a named tracker to zero. | `game_track_reset` and prefix variants |
 | `save` | path | Save all game variables and trackers to a JSON save file. | `save_game`, `game_save`, and prefix variants |
 | `load` | path | Replace current game variables and trackers from a validated JSON save file. | `load_game`, `game_load`, and prefix variants |
+| `list` | name | Create or replace an empty ordered list. | `list_create`, `create_list`, and prefix variants |
+| `list_append` | list value | Append a value to an existing list. | `append_item`, `push_item`, and prefix variants |
+| `list_get` | name list index | Copy an item at a zero-based index into a variable. | `get_item` and prefix variants |
+| `list_set` | list index value | Replace an item at a zero-based index. | `set_item` and prefix variants |
+| `list_remove` | list index | Remove an item at a zero-based index. | `remove_item` and prefix variants |
+| `list_slice` | name list start count | Copy a range of items beginning at a zero-based index. | `slice_list` and prefix variants |
+| `is_list` | name | Replace the variable with a list type check (`1` or `0`). | Prefix variants |
+| `map` | name | Create or replace an empty key-value map. | `map_create`, `create_map`, and prefix variants |
+| `map_set` | map key value | Set a text key in an existing map. | `set_map` and prefix variants |
+| `map_get` | name map key | Copy the value for an existing text key into a variable. | `get_map` and prefix variants |
+| `map_remove` | map key | Remove an existing text key. | `remove_map` and prefix variants |
+| `map_has` | name map key | Store `1` if a text key exists, otherwise `0`. | `has_map_key` and prefix variants |
+| `is_map` | name | Replace the variable with a map type check (`1` or `0`). | Prefix variants |
+| `scope` | none | Begin a nested local-variable scope. | Prefix variants |
+| `end_scope` | none | Restore the previous values and remove variables created in the scope. | Prefix variants |
 | `label` | label | Mark a branch destination. | `mark`, `anchor` |
 | `jump` | label | Jump unconditionally. | `goto`, `branch` |
 | `if` | value label | Jump if the value is true. | `when`, `branch_if` |
@@ -108,6 +123,42 @@ save "slot-1.json"
 
 `save path` writes every current variable—including tracker values—to a versioned JSON file. `load path` validates and replaces all current variables with the file's contents; it does not merge them. Paths are relative to the process working directory. Save/load has no fixed Vektkove variable or file-size ceiling; available disk and memory remain the practical limits. Save/load is plain JSON, not encryption; use the separate authenticated `encrypt-game` archive command when you need encryption at rest. See `examples/game_state.vk`.
 
+### Lists and Maps
+
+Lists preserve item order and use zero-based indices. Maps associate text keys with values; keys cannot contain NUL characters. Lists and maps can contain nested lists, maps, numbers, or text. Assigning a collection with `set`, or reading it with `list_get`, `list_slice`, or `map_get`, gives an independent value rather than a shared mutable reference. Invalid indices, missing map keys, and collection type mismatches stop execution with an error.
+
+```text
+list inventory
+list_append inventory "potion"
+list_append inventory "shield"
+list_get first_item $inventory 0
+list_slice equipment $inventory 1 1
+map player
+map_set player "name" "Ada"
+map_set player "equipment" $equipment
+out $first_item
+out $player
+```
+
+`list_set` replaces an existing item and `list_remove` removes one; neither extends the list. `list_slice` copies `count` items starting at `start` and errors if the requested range is outside the list. `map_set` creates or replaces a key, while `map_remove` requires the key to exist. `length` returns the number of items or keys in a collection, `empty` tests whether a collection has no items or keys, and `contains` checks for an equal list item or a map key. These operations retain their text behavior on non-collections. Collections are supported by `save` and `load` as nested JSON values. See `examples/collections.vk`.
+
+### Local Scopes
+
+Use `scope` and `end_scope` to bracket temporary work. Entering a scope saves the current variables; leaving restores their previous values and removes variables created inside it. Scopes nest, and `halt` exits active scopes while restoring their saved values. Every scope must have a matching `end_scope`. Jumps cannot cross scope boundaries, and button callback labels must be outside scopes.
+
+```text
+set score 10
+scope
+set score 25
+text message "Temporary score: "
+concat message $score
+out $message
+end_scope
+out $score
+```
+
+This prints `Temporary score: 25` and then `10`. See `examples/scopes.vk`.
+
 ### AI Instructions
 
 | Instruction | Operands | Behavior |
@@ -141,7 +192,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.7.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.8.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -199,19 +250,22 @@ Comparison and logical instructions replace the named variable with numeric `1` 
 
 ### Text
 
-Text operations use the value's textual representation where appropriate. `length` counts UTF-16 code units, not grapheme clusters.
+Text operations use the value's textual representation where appropriate. For text, `length` counts UTF-16 code units, not grapheme clusters; for lists and maps it returns the number of items or keys.
 
 | Instruction | Operands | Behavior | Aliases |
 | --- | --- | --- | --- |
-| `concat` | name value | Append the value's text to the variable. | `append`, `join` |
+| `concat` | name value... | Append each value's text to the variable, from left to right. | `append`, `join` |
+| `format` | name template | Store text with `{variable}` placeholders expanded from variables. | `format_text` |
 | `upper`, `lower` | name | Change text case. | `uppercase`, `capitalize`; `lowercase`, `decapitalize` |
 | `length` | name | Replace the variable with its UTF-16 text length. | `len`, `size` |
 | `is_number`, `is_text` | name | Replace the variable with a type check (`1` or `0`). | `numeric`, `is_numeric`; `textual`, `is_string` |
-| `empty` | name | Test whether the value's text form is empty. | `is_empty`, `text_empty` |
+| `empty` | name | Test whether text is empty or a collection has no items/keys. | `is_empty`, `text_empty` |
 | `trim` | name | Remove leading and trailing whitespace and newlines. | `strip`, `trim_whitespace` |
-| `contains` | name value | Test whether the text contains the value's text. | `includes`, `text_contains` |
+| `contains` | name value | Test text substring, list item, or map key membership. | `includes`, `text_contains` |
 | `starts_with`, `ends_with` | name value | Test a text prefix or suffix. | `begins_with`, `has_prefix`; `finishes_with`, `has_suffix` |
 | `replace` | name search replacement | Replace every occurrence of nonempty search text. | `replace_all`, `text_replace` |
+
+`concat` needs at least one value after the variable name; values are appended in order using their display form, including JSON for lists and maps. In a `format` template, `{name}` inserts the display form of the variable, `{{` and `}}` produce literal braces, and unmatched braces, invalid placeholder names, or missing variables are errors. See `examples/string_format.vk`.
 
 ### UI and Audio
 
@@ -444,7 +498,7 @@ The `vkport` portable runner supports a separate, reduced language implementatio
 
 ## Limits and Errors
 
-The 1.7.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 1.8.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

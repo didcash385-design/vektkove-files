@@ -162,7 +162,8 @@ static NSDictionary *commandTable(void) {
             @[@(VKDivide), @2, @"divide div quotient"],
             @[@(VKModulo), @2, @"modulo mod remainder"],
             @[@(VKPower), @2, @"power pow exponent"],
-            @[@(VKConcat), @2, @"concat append join"],
+            @[@(VKConcat), @(-2), @"concat append join"],
+            @[@(VKFormat), @2, @"format format_text"],
             @[@(VKUpper), @1, @"upper uppercase capitalize"],
             @[@(VKLower), @1, @"lower lowercase decapitalize"],
             @[@(VKLength), @1, @"length len size"],
@@ -291,7 +292,22 @@ static NSDictionary *commandTable(void) {
             @[@(VKTrackReset), @1, @"track_reset game_track_reset"],
             @[@(VKSave), @1, @"save save_game game_save"],
             @[@(VKLoad), @1, @"load load_game game_load"],
-            @[@(VKUIOnClick), @2, @"ui_onclick on_click button_callback on_button_click"]
+            @[@(VKUIOnClick), @2, @"ui_onclick on_click button_callback on_button_click"],
+            @[@(VKList), @1, @"list list_create create_list"],
+            @[@(VKListAppend), @2, @"list_append append_item push_item"],
+            @[@(VKListGet), @3, @"list_get get_item"],
+            @[@(VKListSet), @3, @"list_set set_item"],
+            @[@(VKListRemove), @2, @"list_remove remove_item"],
+            @[@(VKListSlice), @4, @"list_slice slice_list"],
+            @[@(VKIsList), @1, @"is_list"],
+            @[@(VKIsMap), @1, @"is_map"],
+            @[@(VKMap), @1, @"map map_create create_map"],
+            @[@(VKMapSet), @3, @"map_set set_map"],
+            @[@(VKMapGet), @3, @"map_get get_map"],
+            @[@(VKMapRemove), @2, @"map_remove remove_map"],
+            @[@(VKMapHas), @3, @"map_has has_map_key"],
+            @[@(VKScope), @0, @"scope"],
+            @[@(VKEndScope), @0, @"end_scope"]
         ];
         NSMutableDictionary *table = [NSMutableDictionary dictionary];
         for (NSArray *definition in definitions) {
@@ -384,6 +400,10 @@ static void appendString(NSMutableData *data, NSString *string) {
     [data appendData:encoded];
 }
 
+static BOOL VKArityMatches(NSUInteger operandCount, NSInteger expected) {
+    return expected >= 0 ? operandCount == (NSUInteger)expected : operandCount >= (NSUInteger)-expected;
+}
+
 static id valueOf(NSString *token, NSDictionary *variables, NSString **error) {
     if ([token hasPrefix:@"$"]) {
         id value = variables[[token substringFromIndex:1]];
@@ -413,14 +433,105 @@ static BOOL VKStringContainsNUL(NSString *value) {
     return !utf8 || strlen(utf8) != [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding];
 }
 
+static NSString *VKDisplayValue(id value) {
+    if ([value isKindOfClass:NSArray.class] || [value isKindOfClass:NSDictionary.class]) {
+        NSData *data = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingSortedKeys error:nil];
+        NSString *json = data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+        if (json) return json;
+    }
+    return [value description] ?: @"";
+}
+
+static BOOL VKValidStateValue(id value, NSUInteger depth) {
+    if (depth > 128) return NO;
+    if ([value isKindOfClass:NSString.class]) return !VKStringContainsNUL(value);
+    if ([value isKindOfClass:NSNumber.class]) return isfinite([value doubleValue]);
+    if ([value isKindOfClass:NSArray.class]) {
+        for (id item in value) if (!VKValidStateValue(item, depth + 1)) return NO;
+        return YES;
+    }
+    if ([value isKindOfClass:NSDictionary.class]) {
+        for (id key in value) {
+            if (![key isKindOfClass:NSString.class] || VKStringContainsNUL(key) || !VKValidStateValue(value[key], depth + 1)) return NO;
+        }
+        return YES;
+    }
+    return NO;
+}
+
+static BOOL VKCollectionIndex(id value, NSUInteger limit, BOOL allowEnd, NSUInteger *index, NSString **error) {
+    if (![value isKindOfClass:NSNumber.class]) {
+        if (error) *error = @"List index must be a nonnegative integer.";
+        return NO;
+    }
+    double number = [value doubleValue];
+    if (!isfinite(number) || number < 0 || floor(number) != number) {
+        if (error) *error = @"List index must be a nonnegative integer.";
+        return NO;
+    }
+    if (number > (double)limit || (!allowEnd && number == (double)limit)) {
+        if (error) *error = @"List index is out of bounds.";
+        return NO;
+    }
+    *index = (NSUInteger)number;
+    return YES;
+}
+
+static BOOL VKMapKey(id value, NSString **key, NSString **error) {
+    if (![value isKindOfClass:NSString.class] || VKStringContainsNUL(value)) {
+        if (error) *error = @"Map keys must be text without NUL characters.";
+        return NO;
+    }
+    *key = value;
+    return YES;
+}
+
+static NSString *VKFormatTemplate(NSString *format, NSDictionary *variables, NSString **error) {
+    NSMutableString *result = [NSMutableString string];
+    for (NSUInteger index = 0; index < format.length; index++) {
+        unichar character = [format characterAtIndex:index];
+        if (character == '{') {
+            if (index + 1 < format.length && [format characterAtIndex:index + 1] == '{') {
+                [result appendString:@"{"];
+                index++;
+                continue;
+            }
+            NSRange closing = [format rangeOfString:@"}" options:0 range:NSMakeRange(index + 1, format.length - index - 1)];
+            if (closing.location == NSNotFound) {
+                if (error) *error = @"format template has an unmatched opening brace.";
+                return nil;
+            }
+            NSString *name = [format substringWithRange:NSMakeRange(index + 1, closing.location - index - 1)];
+            if (!VKValidStateVariableName(name)) {
+                if (error) *error = @"format placeholder must be a variable name.";
+                return nil;
+            }
+            id value = variables[name];
+            if (!value) {
+                if (error) *error = [NSString stringWithFormat:@"Unknown variable $%@.", name];
+                return nil;
+            }
+            [result appendString:VKDisplayValue(value)];
+            index = closing.location;
+        } else if (character == '}') {
+            if (index + 1 < format.length && [format characterAtIndex:index + 1] == '}') {
+                [result appendString:@"}"];
+                index++;
+            } else {
+                if (error) *error = @"format template has an unmatched closing brace.";
+                return nil;
+            }
+        } else {
+            [result appendString:[format substringWithRange:NSMakeRange(index, 1)]];
+        }
+    }
+    return result;
+}
+
 static BOOL VKSaveGameState(NSDictionary *variables, NSString *path, NSString **error) {
     if (!path.length) { if (error) *error = @"save needs a nonempty file path."; return NO; }
     for (NSString *name in variables) {
-        id value = variables[name];
-        if (!VKValidStateVariableName(name) ||
-            (![value isKindOfClass:NSString.class] && ![value isKindOfClass:NSNumber.class]) ||
-            ([value isKindOfClass:NSString.class] && VKStringContainsNUL(value)) ||
-            ([value isKindOfClass:NSNumber.class] && !isfinite([value doubleValue]))) {
+        if (!VKValidStateVariableName(name) || !VKValidStateValue(variables[name], 0)) {
             if (error) *error = @"Game state contains an unsupported variable.";
             return NO;
         }
@@ -455,10 +566,7 @@ static BOOL VKLoadGameState(NSMutableDictionary *variables, NSString *path, NSSt
     NSMutableDictionary *validated = [NSMutableDictionary dictionaryWithCapacity:savedVariables.count];
     for (id name in savedVariables) {
         id value = savedVariables[name];
-        if (![name isKindOfClass:NSString.class] || !VKValidStateVariableName(name) ||
-            (![value isKindOfClass:NSString.class] && ![value isKindOfClass:NSNumber.class]) ||
-            ([value isKindOfClass:NSString.class] && VKStringContainsNUL(value)) ||
-            ([value isKindOfClass:NSNumber.class] && !isfinite([value doubleValue]))) {
+        if (![name isKindOfClass:NSString.class] || !VKValidStateVariableName(name) || !VKValidStateValue(value, 0)) {
             if (error) *error = @"Invalid variable in Vektkove game save.";
             return NO;
         }
@@ -529,7 +637,11 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
             @(VKAdd): @"name value - Add a number to the variable.", @(VKSubtract): @"name value - Subtract a number from the variable.",
             @(VKMultiply): @"name value - Multiply the variable by a number.", @(VKDivide): @"name value - Divide the variable by a nonzero number.",
             @(VKModulo): @"name value - Store the remainder after division by a nonzero number.", @(VKPower): @"name value - Raise the variable to a power.",
-            @(VKConcat): @"name value - Append the value as text.", @(VKUpper): @"name - Convert the value to uppercase text.",
+            @(VKConcat): @"name value... - Append each value as text, from left to right.",
+            @(VKFormat): @"name template - Replace {name} placeholders with variable values; use {{ and }} for literal braces.",
+            @(VKScope): @"none - Begin a local variable scope.",
+            @(VKEndScope): @"none - Restore the values from before the matching scope.",
+            @(VKUpper): @"name - Convert the value to uppercase text.",
             @(VKLower): @"name - Convert the value to lowercase text.", @(VKLength): @"name - Replace the value with its UTF-16 text length.",
             @(VKEqual): @"name value - Store 1 when the values are equal, otherwise 0.", @(VKNotEqual): @"name value - Store 1 when the values differ, otherwise 0.",
             @(VKLess): @"name value - Store 1 if the number is smaller, otherwise 0.", @(VKLessEqual): @"name value - Store 1 if the number is no greater, otherwise 0.",
@@ -631,7 +743,20 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
             @(VKTrackReset): @"name - Reset a named tracker to zero.",
             @(VKSave): @"path - Save all game variables and trackers as a JSON save file.",
             @(VKLoad): @"path - Replace game variables and trackers with a validated JSON save file.",
-            @(VKUIOnClick): @"button_id label - Run the label when the named button is clicked. The callback can read event_button_id, event_button_text, and ui_bind input variables."
+            @(VKUIOnClick): @"button_id label - Run the label when the named button is clicked. The callback can read event_button_id, event_button_text, and ui_bind input variables.",
+            @(VKList): @"name - Create or replace an empty ordered list.",
+            @(VKListAppend): @"list value - Append a value to the end of an existing list.",
+            @(VKListGet): @"name list index - Store a copy of the value at a zero-based list index.",
+            @(VKListSet): @"list index value - Replace the value at a zero-based list index.",
+            @(VKListRemove): @"list index - Remove the value at a zero-based list index.",
+            @(VKListSlice): @"name list start count - Store a copy of count items beginning at the zero-based start index.",
+            @(VKIsList): @"name - Replace the value with 1 if it is a list, otherwise 0.",
+            @(VKIsMap): @"name - Replace the value with 1 if it is a map, otherwise 0.",
+            @(VKMap): @"name - Create or replace an empty key-value map.",
+            @(VKMapSet): @"map key value - Set a text key to a value in an existing map.",
+            @(VKMapGet): @"name map key - Store a copy of the value for an existing text key.",
+            @(VKMapRemove): @"map key - Remove an existing text key from a map.",
+            @(VKMapHas): @"name map key - Store 1 if the text key exists, otherwise 0."
         };
     });
     return descriptions[command[0]];
@@ -684,17 +809,23 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
     NSArray *lines = [source componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]];
     NSMutableArray<NSString *> *problems = [NSMutableArray array];
     BOOL importedUI = NO, sawUI = NO, declaredScriptRole = NO, sawInstruction = NO;
+    NSUInteger scopeDepth = 0;
     for (NSUInteger index = 0; index < lines.count; index++) {
         NSString *tokenError = nil;
         NSArray *tokens = tokenize(lines[index], &tokenError);
         if (!tokens) { [problems addObject:[NSString stringWithFormat:@"Line %lu: %@", (unsigned long)index + 1, tokenError]]; continue; }
         if (!tokens.count) continue;
         NSArray *command = commandForKeyword([tokens[0] lowercaseString]);
-        if (!command || tokens.count != [command[1] unsignedIntegerValue] + 1) {
+        if (!command || !VKArityMatches(tokens.count - 1, [command[1] integerValue]) ||
+            tokens.count - 1 + (command.count == 3 ? 1 : 0) > UINT8_MAX) {
             [problems addObject:[NSString stringWithFormat:@"Line %lu: Unknown command or wrong number of operands: %@", (unsigned long)index + 1, lines[index]]];
             continue;
         }
         VKOpcode currentOpcode = [command[0] unsignedCharValue];
+        if (currentOpcode == VKEndScope) {
+            if (!scopeDepth) [problems addObject:[NSString stringWithFormat:@"Line %lu: end_scope has no matching scope.", (unsigned long)index + 1]];
+            else scopeDepth--;
+        }
         if (currentOpcode == VKServerScript || currentOpcode == VKLocalScript) {
             if (declaredScriptRole || sawInstruction) [problems addObject:[NSString stringWithFormat:@"Line %lu: Declare one script role as the first instruction.", (unsigned long)index + 1]];
             declaredScriptRole = YES;
@@ -713,7 +844,9 @@ static BOOL VKApplyTracker(VKOpcode opcode, NSMutableDictionary *variables, NSSt
         [bytecode appendBytes:&count length:1];
         for (NSUInteger operand = 1; operand < tokens.count; operand++) appendString(bytecode, tokens[operand]);
         if (command.count == 3) appendString(bytecode, command[2]);
+        if (currentOpcode == VKScope) scopeDepth++;
     }
+    if (scopeDepth) [problems addObject:@"scope is missing end_scope."];
     if (problems.count) { if (error) *error = [problems componentsJoinedByString:@"\n"]; return nil; }
     return bytecode;
 }
@@ -727,6 +860,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         (opcode >= VKWindow && opcode <= VKUIInput) || (opcode >= VKUIColor && opcode <= VKUIAutoTurn) ||
         opcode == VKImport || opcode == VKUIID || opcode == VKUIBind || opcode == VKUIOnClick || (opcode >= VKUIScene3D && opcode <= VKUISpin3D) || opcodeIs2DGameInstruction(opcode) ||
         opcode == VKTerminalRun || opcode == VKTerminalEcho || opcode == VKTerminalKeywords || opcode == VKCite || opcode == VKCodecList ||
+        opcode == VKScope || opcode == VKEndScope ||
         opcode == VKAIConfigure || opcode == VKTrain || opcode == VKAIClear ||
         opcode == VKServerScript || opcode == VKLocalScript || (opcode >= VKNetListen && opcode <= VKNetBroadcast) ||
         opcode == VKUIGravity2D || opcode == VKUIFrame2D || opcode == VKUIEndFrame2D ||
@@ -753,9 +887,12 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         if (!tokens.count) continue;
         NSArray *command = commandForKeyword([tokens[0] lowercaseString]);
         if (!command) { [result addObject:[NSString stringWithFormat:@"Error %@: Unknown command: %@", position, tokens[0]]]; continue; }
-        NSUInteger expected = [command[1] unsignedIntegerValue];
-        if (tokens.count != expected + 1) {
-            [result addObject:[NSString stringWithFormat:@"Error %@: %@ needs %lu operand%@ but has %lu.", position, tokens[0], (unsigned long)expected, expected == 1 ? @"" : @"s", (unsigned long)tokens.count - 1]];
+        NSInteger expected = [command[1] integerValue];
+        if (!VKArityMatches(tokens.count - 1, expected)) {
+            if (expected < 0)
+                [result addObject:[NSString stringWithFormat:@"Error %@: %@ needs at least %ld operands but has %lu.", position, tokens[0], (long)-expected, (unsigned long)tokens.count - 1]];
+            else
+                [result addObject:[NSString stringWithFormat:@"Error %@: %@ needs %ld operand%@ but has %lu.", position, tokens[0], (long)expected, expected == 1 ? @"" : @"s", (unsigned long)tokens.count - 1]];
             continue;
         }
         [parsed addObject:@[@(index + 1), command[0], tokens]];
@@ -855,8 +992,10 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         }
         if (!noName) {
             NSString *name = tokens[1];
-            if ((opcode == VKText || opcode == VKSet || opcode == VKAIAsk || opcode == VKNetPeerCount) && !definitions[name]) definitions[name] = @(number);
-            if (opcode != VKText && opcode != VKSet && opcode != VKAIAsk && opcode != VKNetPeerCount) [reads addObject:name];
+            BOOL declaresName = opcode == VKText || opcode == VKSet || opcode == VKFormat || opcode == VKAIAsk || opcode == VKNetPeerCount ||
+                opcode == VKList || opcode == VKMap || opcode == VKListGet || opcode == VKListSlice || opcode == VKMapGet || opcode == VKMapHas;
+            if (declaresName && !definitions[name]) definitions[name] = @(number);
+            if (!declaresName) [reads addObject:name];
         }
         for (NSUInteger operand = noName ? 1 : 2; operand < tokens.count; operand++) {
             if ([tokens[operand] hasPrefix:@"$"]) [reads addObject:[tokens[operand] substringFromIndex:1]];
@@ -909,6 +1048,19 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             if (variable && !definitions[variable] && !(insideFrameCallback && [frameVariables containsObject:variable]))
                 [result addObject:[NSString stringWithFormat:@"Error %@: Variable %@ is never defined.", position, tokens[operand]]];
         }
+        if (opcode == VKFormat && [tokens[2] hasPrefix:@"\""]) {
+            NSString *formatError = nil;
+            NSString *format = valueOf(tokens[2], @{}, &formatError);
+            if (!formatError && [format isKindOfClass:NSString.class]) {
+                NSRegularExpression *placeholderPattern = [NSRegularExpression regularExpressionWithPattern:@"(?<!\\{)\\{([A-Za-z_][A-Za-z0-9_]*)\\}(?!\\})" options:0 error:nil];
+                for (NSTextCheckingResult *match in [placeholderPattern matchesInString:format options:0 range:NSMakeRange(0, format.length)]) {
+                    NSString *variable = [format substringWithRange:[match rangeAtIndex:1]];
+                    [reads addObject:variable];
+                    if (!definitions[variable])
+                        [result addObject:[NSString stringWithFormat:@"Error %@: Variable $%@ is used but never defined.", position, variable]];
+                }
+            }
+        }
     }
     for (NSString *name in labels) if (![usedLabels containsObject:name]) [result addObject:[NSString stringWithFormat:@"Warning line %@: Label %@ is never used.", labels[name], name]];
     for (NSString *name in definitions) if (![reads containsObject:name]) [result addObject:[NSString stringWithFormat:@"Warning line %@: Variable $%@ is set but never used.", definitions[name], name]];
@@ -959,12 +1111,40 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             [operands addObject:operand]; position += length;
         }
         NSNumber *expected = arity[@(opcode)];
-        if (!expected || count != expected.unsignedIntegerValue) { if (error) *error = @"Invalid instruction."; return nil; }
+        if (!expected || !VKArityMatches(count, expected.integerValue)) { if (error) *error = @"Invalid instruction."; return nil; }
         if (opcode == VKLabel) {
             if (labels[operands[0]]) { if (error) *error = @"Duplicate label."; return nil; }
             labels[operands[0]] = @(instructions.count);
         }
         [instructions addObject:@[@(opcode), operands]];
+    }
+    NSMutableArray<NSNumber *> *scopeDepths = [NSMutableArray arrayWithCapacity:instructions.count];
+    NSUInteger lexicalScopeDepth = 0;
+    for (NSArray *instruction in instructions) {
+        VKOpcode opcode = [instruction[0] unsignedCharValue];
+        [scopeDepths addObject:@(lexicalScopeDepth)];
+        if (opcode == VKScope) lexicalScopeDepth++;
+        if (opcode == VKEndScope) {
+            if (!lexicalScopeDepth) { if (error) *error = @"end_scope has no matching scope."; return nil; }
+            lexicalScopeDepth--;
+        }
+    }
+    if (lexicalScopeDepth) { if (error) *error = @"scope is missing end_scope."; return nil; }
+    for (NSUInteger instructionIndex = 0; instructionIndex < instructions.count; instructionIndex++) {
+        VKOpcode opcode = [instructions[instructionIndex][0] unsignedCharValue];
+        if (opcode != VKJump && opcode != VKIf && opcode != VKUnless && opcode != VKUIOnClick) continue;
+        NSArray *operands = instructions[instructionIndex][1];
+        NSString *target = operands[opcode == VKJump ? 0 : 1];
+        NSNumber *destination = labels[target];
+        if (destination) {
+            NSUInteger targetDepth = [scopeDepths[destination.unsignedIntegerValue] unsignedIntegerValue];
+            NSUInteger sourceDepth = [scopeDepths[instructionIndex] unsignedIntegerValue];
+            if ((opcode == VKUIOnClick && targetDepth != 0) ||
+                    (opcode != VKUIOnClick && targetDepth != sourceDepth)) {
+                if (error) *error = @"Control-flow target crosses a scope boundary.";
+                return nil;
+            }
+        }
     }
     if (!variables) variables = [NSMutableDictionary dictionary];
     if (!variables[@"event_button_id"]) variables[@"event_button_id"] = @"";
@@ -988,10 +1168,22 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         NSNumber *destination = labels[startLabel];
         if (!destination) { if (error) *error = [NSString stringWithFormat:@"Unknown callback label %@.", startLabel]; return nil; }
         startIndex = destination.unsignedIntegerValue;
+        if ([scopeDepths[startIndex] unsignedIntegerValue] != 0) { if (error) *error = @"Callback label cannot begin inside a scope."; return nil; }
     }
+    NSMutableArray<NSDictionary *> *scopeStack = [NSMutableArray array];
     for (NSUInteger index = startIndex; index < instructions.count; index++) {
         VKOpcode opcode = [instructions[index][0] unsignedCharValue];
         NSArray *operands = instructions[index][1];
+        if (opcode == VKScope) {
+            [scopeStack addObject:[variables copy]];
+            continue;
+        }
+        if (opcode == VKEndScope) {
+            if (!scopeStack.count) { if (error) *error = @"end_scope has no matching scope."; return nil; }
+            [variables setDictionary:scopeStack.lastObject];
+            [scopeStack removeLastObject];
+            continue;
+        }
         if (opcode == VKImport) {
             if (operands.count != 1 || ![operands[0] isEqualToString:@"ui"] || importedUI || ui.count) {
                 if (error) *error = @"Place one 'import ui' before all UI instructions.";
@@ -1140,13 +1332,19 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             [networkClients removeAllObjects];
             continue;
         }
-        if (opcode == VKHalt) break;
+        if (opcode == VKHalt) {
+            for (NSDictionary *snapshot in scopeStack.reverseObjectEnumerator) [variables setDictionary:snapshot];
+            [scopeStack removeAllObjects];
+            break;
+        }
         if (opcode == VKLabel) continue;
         if (opcode == VKJump || opcode == VKIf || opcode == VKUnless) {
             NSString *runtimeError = nil;
             id condition = opcode == VKJump ? @YES : valueOf(operands[0], variables, &runtimeError);
             if (runtimeError) { if (error) *error = runtimeError; return nil; }
-            BOOL truth = [condition isKindOfClass:[NSNumber class]] ? [condition doubleValue] != 0 : [[condition description] length] != 0;
+            BOOL truth = [condition isKindOfClass:NSNumber.class] ? [condition doubleValue] != 0 :
+                ([condition isKindOfClass:NSArray.class] || [condition isKindOfClass:NSDictionary.class])
+                    ? [condition count] != 0 : [[condition description] length] != 0;
             NSString *target = operands[opcode == VKJump ? 0 : 1];
             NSNumber *destination = labels[target];
             if (!destination) { if (error) *error = [NSString stringWithFormat:@"Unknown label %@.", target]; return nil; }
@@ -1540,7 +1738,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
         if (opcode == VKOut) {
             id value = valueOf(operands[0], variables, &runtimeError);
             if (runtimeError) { if (error) *error = runtimeError; return nil; }
-            [output appendFormat:@"%@\n", value];
+            [output appendFormat:@"%@\n", VKDisplayValue(value)];
             continue;
         }
         if (opcode == VKTerminalKeywords || opcode == VKTerminalEcho || opcode == VKTerminalRun) {
@@ -1549,7 +1747,7 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             else {
                 id value = valueOf(operands[0], variables, &runtimeError);
                 if (runtimeError) { if (error) *error = runtimeError; return nil; }
-                if (opcode == VKTerminalEcho) terminalOutput = [value description];
+                if (opcode == VKTerminalEcho) terminalOutput = VKDisplayValue(value);
                 else if (![value isKindOfClass:NSString.class]) { if (error) *error = @"terminal_run requires a text keyword. Use help, date, or pwd."; return nil; }
                 else {
                     NSString *keyword = [value lowercaseString];
@@ -1652,14 +1850,124 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             if (!VKApplyTracker(opcode, variables, operands[0], trackedValue, error)) return nil;
             continue;
         }
+        if (opcode == VKList || opcode == VKMap) {
+            NSString *name = operands[0];
+            if (!VKValidStateVariableName(name)) { if (error) *error = @"Invalid variable name."; return nil; }
+            variables[name] = opcode == VKList ? @[] : @{};
+            continue;
+        }
+        if (opcode == VKListAppend || opcode == VKListGet || opcode == VKListSet ||
+            opcode == VKListRemove || opcode == VKListSlice || opcode == VKMapSet ||
+            opcode == VKMapGet || opcode == VKMapRemove || opcode == VKMapHas) {
+            NSUInteger index = 0, start = 0, sliceCount = 0;
+            id collection = nil, itemValue = nil, indexValue = nil;
+            NSString *mapKey = nil;
+            if (opcode == VKListAppend || opcode == VKListSet || opcode == VKMapSet) {
+                NSString *name = operands[0];
+                if (!VKValidStateVariableName(name)) { if (error) *error = @"Invalid variable name."; return nil; }
+                collection = variables[name];
+                if (opcode == VKMapSet && ![collection isKindOfClass:NSDictionary.class]) { if (error) *error = @"map_set requires a map."; return nil; }
+                if ((opcode == VKListAppend || opcode == VKListSet) && ![collection isKindOfClass:NSArray.class]) { if (error) *error = opcode == VKListAppend ? @"list_append requires a list." : @"list_set requires a list."; return nil; }
+                if (opcode == VKListAppend) {
+                    itemValue = valueOf(operands[1], variables, &runtimeError);
+                    if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                    NSMutableArray *updated = [collection mutableCopy];
+                    [updated addObject:itemValue];
+                    variables[name] = [updated copy];
+                    continue;
+                }
+                if (opcode == VKMapSet) {
+                    id keyValue = valueOf(operands[1], variables, &runtimeError);
+                    if (runtimeError || !VKMapKey(keyValue, &mapKey, error)) { if (error && runtimeError) *error = runtimeError; return nil; }
+                    itemValue = valueOf(operands[2], variables, &runtimeError);
+                    if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                    NSMutableDictionary *updated = [collection mutableCopy];
+                    updated[mapKey] = itemValue;
+                    variables[name] = [updated copy];
+                    continue;
+                }
+                indexValue = valueOf(operands[1], variables, &runtimeError);
+                if (runtimeError || !VKCollectionIndex(indexValue, [collection count], NO, &index, error)) { if (error && runtimeError) *error = runtimeError; return nil; }
+                itemValue = valueOf(operands[2], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                NSMutableArray *updated = [collection mutableCopy];
+                updated[index] = itemValue;
+                variables[name] = [updated copy];
+                continue;
+            }
+            if (opcode == VKListGet || opcode == VKListSlice || opcode == VKMapGet || opcode == VKMapHas) {
+                NSString *destination = operands[0];
+                if (!VKValidStateVariableName(destination)) { if (error) *error = @"Invalid variable name."; return nil; }
+                collection = valueOf(operands[1], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                if (opcode == VKMapGet || opcode == VKMapHas) {
+                    if (![collection isKindOfClass:NSDictionary.class]) { if (error) *error = opcode == VKMapGet ? @"map_get requires a map." : @"map_has requires a map."; return nil; }
+                    id keyValue = valueOf(operands[2], variables, &runtimeError);
+                    if (runtimeError || !VKMapKey(keyValue, &mapKey, error)) { if (error && runtimeError) *error = runtimeError; return nil; }
+                    id found = collection[mapKey];
+                    if (opcode == VKMapHas) variables[destination] = @(found != nil);
+                    else if (!found) { if (error) *error = @"Map key does not exist."; return nil; }
+                    else variables[destination] = found;
+                    continue;
+                }
+                if (![collection isKindOfClass:NSArray.class]) { if (error) *error = opcode == VKListGet ? @"list_get requires a list." : @"list_slice requires a list."; return nil; }
+                indexValue = valueOf(operands[2], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                if (opcode == VKListGet) {
+                    if (!VKCollectionIndex(indexValue, [collection count], NO, &index, error)) return nil;
+                    variables[destination] = collection[index];
+                } else {
+                    if (!VKCollectionIndex(indexValue, [collection count], YES, &start, error)) return nil;
+                    id countValue = valueOf(operands[3], variables, &runtimeError);
+                    if (runtimeError || !VKCollectionIndex(countValue, [collection count] - start, YES, &sliceCount, error)) {
+                        if (error && runtimeError) *error = runtimeError;
+                        return nil;
+                    }
+                    variables[destination] = [collection subarrayWithRange:NSMakeRange(start, sliceCount)];
+                }
+                continue;
+            }
+            if (opcode == VKListRemove) {
+                NSString *name = operands[0];
+                if (!VKValidStateVariableName(name)) { if (error) *error = @"Invalid variable name."; return nil; }
+                collection = variables[name];
+                if (![collection isKindOfClass:NSArray.class]) { if (error) *error = @"list_remove requires a list."; return nil; }
+                indexValue = valueOf(operands[1], variables, &runtimeError);
+                if (runtimeError || !VKCollectionIndex(indexValue, [collection count], NO, &index, error)) { if (error && runtimeError) *error = runtimeError; return nil; }
+                NSMutableArray *updated = [collection mutableCopy];
+                [updated removeObjectAtIndex:index];
+                variables[name] = [updated copy];
+                continue;
+            }
+            if (opcode == VKMapRemove) {
+                NSString *name = operands[0];
+                if (!VKValidStateVariableName(name)) { if (error) *error = @"Invalid variable name."; return nil; }
+                collection = variables[name];
+                if (![collection isKindOfClass:NSDictionary.class]) { if (error) *error = @"map_remove requires a map."; return nil; }
+                id keyValue = valueOf(operands[1], variables, &runtimeError);
+                if (runtimeError || !VKMapKey(keyValue, &mapKey, error)) { if (error && runtimeError) *error = runtimeError; return nil; }
+                if (!collection[mapKey]) { if (error) *error = @"Map key does not exist."; return nil; }
+                NSMutableDictionary *updated = [collection mutableCopy];
+                [updated removeObjectForKey:mapKey];
+                variables[name] = [updated copy];
+                continue;
+            }
+        }
         NSString *name = operands[0];
         NSCharacterSet *invalidName = [[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_"] invertedSet];
         if (!name.length || [name rangeOfCharacterFromSet:invalidName].location != NSNotFound || [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[name characterAtIndex:0]]) { if (error) *error = @"Invalid variable name."; return nil; }
         id original = variables[name];
         id value = operands.count > 1 ? valueOf(operands[1], variables, &runtimeError) : nil;
         if (runtimeError) { if (error) *error = runtimeError; return nil; }
-        if (opcode == VKText) { variables[name] = [value description]; continue; }
+        if (opcode == VKText) { variables[name] = VKDisplayValue(value); continue; }
         if (opcode == VKSet) { variables[name] = value; continue; }
+        if (opcode == VKFormat) {
+            if (![value isKindOfClass:NSString.class]) { if (error) *error = @"format template must be text."; return nil; }
+            NSString *formatted = VKFormatTemplate(value, variables, error);
+            if (!formatted) return nil;
+            variables[name] = formatted;
+            continue;
+        }
         if (opcode == VKAIAsk) {
             if (![value isKindOfClass:NSString.class]) { if (error) *error = @"ai_ask requires a text question."; return nil; }
             char message[1024] = {0};
@@ -1672,15 +1980,32 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             continue;
         }
         if (!original) { if (error) *error = [NSString stringWithFormat:@"Unknown variable $%@.", name]; return nil; }
+        if (opcode == VKIsList) { variables[name] = @([original isKindOfClass:NSArray.class]); continue; }
+        if (opcode == VKIsMap) { variables[name] = @([original isKindOfClass:NSDictionary.class]); continue; }
         if (opcode == VKIsNumber) { variables[name] = @([original isKindOfClass:[NSNumber class]]); continue; }
         if (opcode == VKIsText) { variables[name] = @([original isKindOfClass:[NSString class]]); continue; }
-        if (opcode == VKEmpty) { variables[name] = @([[original description] length] == 0); continue; }
-        if (opcode == VKConcat) { variables[name] = [[original description] stringByAppendingString:[value description]]; continue; }
+        if (opcode == VKEmpty) {
+            NSUInteger count = [original isKindOfClass:NSArray.class] || [original isKindOfClass:NSDictionary.class]
+                ? [original count] : [VKDisplayValue(original) length];
+            variables[name] = @(count == 0);
+            continue;
+        }
+        if (opcode == VKConcat) {
+            NSMutableString *joined = [VKDisplayValue(original) mutableCopy];
+            [joined appendString:VKDisplayValue(value)];
+            for (NSUInteger operand = 2; operand < operands.count; operand++) {
+                id piece = valueOf(operands[operand], variables, &runtimeError);
+                if (runtimeError) { if (error) *error = runtimeError; return nil; }
+                [joined appendString:VKDisplayValue(piece)];
+            }
+            variables[name] = joined;
+            continue;
+        }
         if (opcode == VKEncode || opcode == VKDecode) {
-            NSData *input = [[original description] dataUsingEncoding:NSUTF8StringEncoding];
+            NSData *input = [VKDisplayValue(original) dataUsingEncoding:NSUTF8StringEncoding];
             vkc_buf transformed = {0};
             char message[1024] = {0};
-            if (!vkc_transform(opcode == VKEncode, [[value description] UTF8String], input.bytes, input.length, 1, &transformed, message, sizeof(message))) {
+            if (!vkc_transform(opcode == VKEncode, [VKDisplayValue(value) UTF8String], input.bytes, input.length, 1, &transformed, message, sizeof(message))) {
                 if (error) *error = [NSString stringWithUTF8String:message];
                 return nil;
             }
@@ -1690,18 +2015,28 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             variables[name] = result;
             continue;
         }
-        if (opcode == VKUpper) { variables[name] = [[original description] uppercaseString]; continue; }
-        if (opcode == VKLower) { variables[name] = [[original description] lowercaseString]; continue; }
-        if (opcode == VKLength) { variables[name] = @([[original description] length]); continue; }
-        if (opcode == VKTrim) { variables[name] = [[original description] stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; continue; }
-        if (opcode == VKContains) { variables[name] = @([[original description] containsString:[value description]]); continue; }
-        if (opcode == VKStartsWith) { variables[name] = @([[original description] hasPrefix:[value description]]); continue; }
-        if (opcode == VKEndsWith) { variables[name] = @([[original description] hasSuffix:[value description]]); continue; }
+        if (opcode == VKUpper) { variables[name] = [VKDisplayValue(original) uppercaseString]; continue; }
+        if (opcode == VKLower) { variables[name] = [VKDisplayValue(original) lowercaseString]; continue; }
+        if (opcode == VKLength) {
+            NSUInteger length = [original isKindOfClass:NSArray.class] || [original isKindOfClass:NSDictionary.class]
+                ? [original count] : [VKDisplayValue(original) length];
+            variables[name] = @(length);
+            continue;
+        }
+        if (opcode == VKTrim) { variables[name] = [VKDisplayValue(original) stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; continue; }
+        if (opcode == VKContains) {
+            if ([original isKindOfClass:NSArray.class]) variables[name] = @([original containsObject:value]);
+            else if ([original isKindOfClass:NSDictionary.class]) variables[name] = @([value isKindOfClass:NSString.class] && original[value] != nil);
+            else variables[name] = @([VKDisplayValue(original) containsString:VKDisplayValue(value)]);
+            continue;
+        }
+        if (opcode == VKStartsWith) { variables[name] = @([VKDisplayValue(original) hasPrefix:VKDisplayValue(value)]); continue; }
+        if (opcode == VKEndsWith) { variables[name] = @([VKDisplayValue(original) hasSuffix:VKDisplayValue(value)]); continue; }
         if (opcode == VKReplace) {
             id replacement = valueOf(operands[2], variables, &runtimeError);
             if (runtimeError) { if (error) *error = runtimeError; return nil; }
-            if (![[value description] length]) { if (error) *error = @"replace requires a non-empty search string."; return nil; }
-            variables[name] = [[original description] stringByReplacingOccurrencesOfString:[value description] withString:[replacement description]];
+            if (![VKDisplayValue(value) length]) { if (error) *error = @"replace requires a non-empty search string."; return nil; }
+            variables[name] = [VKDisplayValue(original) stringByReplacingOccurrencesOfString:VKDisplayValue(value) withString:VKDisplayValue(replacement)];
             continue;
         }
         if (opcode == VKClamp) {
@@ -1775,7 +2110,9 @@ static BOOL opcodeHasNoName(VKOpcode opcode) {
             NSString *runtimeError = nil;
             id condition = opcode == VKJump ? @YES : valueOf(operands[0], variables, &runtimeError);
             if (runtimeError) { if (error) *error = runtimeError; return nil; }
-            BOOL truth = [condition isKindOfClass:NSNumber.class] ? [condition doubleValue] != 0 : [[condition description] length] != 0;
+            BOOL truth = [condition isKindOfClass:NSNumber.class] ? [condition doubleValue] != 0 :
+                ([condition isKindOfClass:NSArray.class] || [condition isKindOfClass:NSDictionary.class])
+                    ? [condition count] != 0 : [[condition description] length] != 0;
             BOOL take = opcode == VKJump || (opcode == VKIf ? truth : !truth);
             if (take) {
                 NSString *target = operands[opcode == VKJump ? 0 : 1];

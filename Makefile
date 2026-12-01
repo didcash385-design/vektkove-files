@@ -21,6 +21,9 @@ portable-test: vk $(SODIUM)/lib/libsodium.a
 	node portable/game_state_test.mjs /tmp/vkport-test
 	/tmp/vkport-test compile examples/game2d.vk /tmp/vektkove-game2d-portable.vkb
 	/tmp/vkport-test compile examples/button_callbacks.vk /tmp/vektkove-button-callbacks-portable.vkb
+	/tmp/vkport-test check examples/collections.vk
+	/tmp/vkport-test check examples/string_format.vk
+	/tmp/vkport-test check examples/scopes.vk
 	/tmp/vkport-test compile examples/multi_server.vk /tmp/vektkove-multi-server-portable.vkb
 	/tmp/vkport-test compile examples/multi_client.vk /tmp/vektkove-multi-client-portable.vkb
 	sh portable/net_test.sh /tmp/vkport-test
@@ -56,10 +59,22 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) engin
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 1.7.0"
-	@test "`./vkport --version`" = "Vektkove 1.7.0"
+	@test "`./vk --version`" = "Vektkove 1.8.0"
+	@test "`./vkport --version`" = "Vektkove 1.8.0"
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
 	@test "`./vkport run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"
+	@test "`./vk run examples/collections.vk`" = "`printf '2\\npotion\\n100\\n1\\n1\\n{\"name\":\"Ada\",\"stats\":{\"health\":100,\"inventory\":[\"potion\",\"shield\"]}}\\n'`"
+	@test "`./vkport run examples/collections.vk`" = "`printf '2\\npotion\\n100\\n1\\n1\\n{\"name\":\"Ada\",\"stats\":{\"health\":100,\"inventory\":[\"potion\",\"shield\"]}}\\n'`"
+	@test "`./vk run examples/string_format.vk`" = "`printf 'Player: Ada | score=42\\nHello, Ada! Score: 42. {ready}\\n'`"
+	@test "`./vkport run examples/string_format.vk`" = "`printf 'Player: Ada | score=42\\nHello, Ada! Score: 42. {ready}\\n'`"
+	@test "`./vk run examples/scopes.vk`" = "`printf 'Temporary score: 25\\n10\\n'`"
+	@test "`./vkport run examples/scopes.vk`" = "`printf 'Temporary score: 25\\n10\\n'`"
+	./vk check examples/collections.vk
+	./vkport check examples/collections.vk
+	./vk check examples/string_format.vk
+	./vkport check examples/string_format.vk
+	./vk check examples/scopes.vk
+	./vkport check examples/scopes.vk
 	./engine_test
 	"$(APP)" --self-test
 	"$(LAUNCHER)" --self-test
@@ -106,5 +121,5 @@ test: all engine_test
 	node portable/archive_test.mjs ./vkport
 	node portable/game_state_test.mjs ./vkport
 	sh portable/net_test.sh ./vkport
-	@test `./vk keywords | wc -l | tr -d ' '` -eq 1546
+	@test `./vk keywords | wc -l | tr -d ' '` -eq 1670
 	@test "`./vkport keyword-count`" = "`./vk keywords | wc -l | tr -d ' '`"

@@ -64,6 +64,17 @@ int main(void) {
         NSString *stateOutput = stateCode ? [VKEngine run:stateCode error:&error] : nil;
         [NSFileManager.defaultManager removeItemAtPath:savePath error:nil];
         if (![stateOutput isEqualToString:@"15\n1\n12\n70\nAri\n"]) { NSLog(@"Game state save/load failed: %@", error); return 140; }
+        NSString *collectionsPath = [NSTemporaryDirectory() stringByAppendingPathComponent:[NSString stringWithFormat:@"vektkove-collections-%@.json", NSUUID.UUID.UUIDString]];
+        NSString *collectionsSource = [NSString stringWithFormat:
+            @"list items\nlist_append items \"axe\"\nmap player\nmap_set player \"name\" \"Ada\"\nmap_set player \"items\" $items\nsave \"%@\"\nlist items\nmap player\nload \"%@\"\nmap_get restored_items $player \"items\"\nlist_get first_item $restored_items 0\nmap_get player_name $player \"name\"\nout $player_name\nout $first_item\nout $player",
+            collectionsPath, collectionsPath];
+        NSData *collectionsCode = [VKEngine compile:collectionsSource error:&error];
+        NSString *collectionsOutput = collectionsCode ? [VKEngine run:collectionsCode error:&error] : nil;
+        [NSFileManager.defaultManager removeItemAtPath:collectionsPath error:nil];
+        if (![collectionsOutput isEqualToString:@"Ada\naxe\n{\"items\":[\"axe\"],\"name\":\"Ada\"}\n"]) {
+            NSLog(@"Nested collection save/load failed: %@", error);
+            return 157;
+        }
         NSMutableDictionary *trackerVariables = [NSMutableDictionary dictionary];
         NSArray *trackerActions = [VKEngine runFrameCallback:@[@[@(VKTrackCount), @[@"touches"]]] variables:trackerVariables error:&error];
         if (!trackerActions || [trackerVariables[@"touches"] integerValue] != 1) { NSLog(@"Frame tracker failed: %@", error); return 141; }
@@ -95,17 +106,65 @@ int main(void) {
             NSString *base = keyword;
             for (NSString *prefix in @[@"vk_", @"do_", @"op_"]) if ([base hasPrefix:prefix]) { base = [base substringFromIndex:prefix.length]; break; }
             NSString *header = [[VKEngine categoryForKeyword:base] isEqualToString:@"UI"] && ![base isEqualToString:@"import"] ? @"import ui\n" : @"";
+            NSString *scopePrefix = [base isEqualToString:@"end_scope"] ? @"scope\n" : @"";
+            NSString *scopeSuffix = [base isEqualToString:@"scope"] ? @"\nend_scope" : @"";
             BOOL matched = NO;
             for (NSUInteger count = 0; count <= 7; count++) {
                 NSString *arguments = [base isEqualToString:@"import"] ? @" ui" : [@" value" stringByPaddingToLength:count * 6 withString:@" value" startingAtIndex:0];
-                NSData *original = [VKEngine compile:[header stringByAppendingFormat:@"%@%@", base, arguments] error:nil];
-                NSData *alias = [VKEngine compile:[header stringByAppendingFormat:@"%@%@", keyword, arguments] error:nil];
+                NSString *prefix = [header stringByAppendingString:scopePrefix];
+                NSData *original = [VKEngine compile:[prefix stringByAppendingFormat:@"%@%@%@", base, arguments, scopeSuffix] error:nil];
+                NSData *alias = [VKEngine compile:[prefix stringByAppendingFormat:@"%@%@%@", keyword, arguments, scopeSuffix] error:nil];
                 if (original && [original isEqualToData:alias]) { matched = YES; break; }
             }
             if (!matched) { NSLog(@"Invalid alias: %@", keyword); return 13; }
         }
         if (!expect(@"set n 12\nsubtract n 2\nmultiply n 3\ndivide n 5\nmodulo n 4\npower n 2\nout $n", @"4\n")) return 5;
         if (!expect(@"text x \"Hi\"\nconcat x \" there\"\nupper x\nout $x\nlower x\nlength x\nout $x", @"HI THERE\n8\n")) return 6;
+        if (!expect(@"list items\nlist_append items \"sword\"\nlist_append items 3\nlist_set items 1 \"shield\"\nlist_get first $items 0\nlist_slice copy $items 1 1\nset copy_count $copy\nlength copy_count\nset found $items\ncontains found \"shield\"\nset list_type $items\nis_list list_type\nout $first\nout $copy_count\nout $found\nout $list_type\nout $items", @"sword\n1\n1\n1\n[\"sword\",\"shield\"]\n")) return 158;
+        if (!expect(@"map stats\nmap_set stats \"health\" 100\nmap_set stats \"inventory\" $stats\nmap_get health $stats \"health\"\nmap_has has_health $stats \"health\"\nmap_has has_missing $stats \"missing\"\nset map_type $stats\nis_map map_type\nout $health\nout $has_health\nout $has_missing\nout $map_type\nout $stats", @"100\n1\n0\n1\n{\"health\":100,\"inventory\":{\"health\":100}}\n")) return 159;
+        if (!expect(@"list original\nlist_append original 1\nset copy $original\nlist_append copy 2\nout $original\nout $copy", @"[1]\n[1,2]\n")) return 160;
+        if (!expect(@"text player \"Ada\"\nset score 42\ntext message \"\"\nconcat message \"Player: \" $player \", score=\" $score \"!\"\nformat summary \"Hi {player}: {score}, {{ready}}\"\nout $message\nout $summary", @"Player: Ada, score=42!\nHi Ada: 42, {ready}\n")) return 169;
+        if (!expect(@"list items\nlist_append items \"gem\"\nformat summary \"Inventory: {items}\"\nout $summary", @"Inventory: [\"gem\"]\n")) return 170;
+        if ([VKEngine compile:@"concat message" error:&error] || [VKEngine diagnose:@"concat message"].count == 0) return 171;
+        if (![[[VKEngine diagnose:@"format result \"{missing}\""] componentsJoinedByString:@"\n"] containsString:@"Variable $missing is used but never defined."] ||
+            [[[VKEngine diagnose:@"format result \"{{missing}}\""] componentsJoinedByString:@"\n"] containsString:@"Variable $missing is used but never defined."]) return 176;
+        if ([VKEngine run:[VKEngine compile:@"format result \"{missing}\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"Unknown variable $missing."]) return 172;
+        if ([VKEngine run:[VKEngine compile:@"format result \"open {brace\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"format template has an unmatched opening brace."]) return 173;
+        if ([VKEngine run:[VKEngine compile:@"format result \"close } brace\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"format template has an unmatched closing brace."]) return 174;
+        if ([VKEngine run:[VKEngine compile:@"format result \"{bad name}\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"format placeholder must be a variable name."]) return 175;
+        if ([VKEngine compile:@"scope\nset value 1" error:&error] || ![error isEqualToString:@"scope is missing end_scope."] ||
+            [VKEngine compile:@"end_scope" error:&error] || ![error containsString:@"no matching scope"]) return 177;
+        NSMutableDictionary *scopeVariables = [@{@"outer": @1} mutableCopy];
+        NSData *scopeCode = [VKEngine compile:@"scope\nset outer 2\ntext local \"temporary\"\nscope\nset outer 3\nend_scope\nout $outer\nend_scope\nout $outer" error:&error];
+        NSString *scopeOutput = scopeCode ? [VKEngine run:scopeCode ui:[NSMutableArray array] variables:scopeVariables error:&error] : nil;
+        if (![scopeOutput isEqualToString:@"2\n1\n"] || [scopeVariables[@"outer"] integerValue] != 1 || scopeVariables[@"local"]) return 178;
+        NSMutableDictionary *haltScopeVariables = [@{@"value": @1} mutableCopy];
+        NSData *haltScopeCode = [VKEngine compile:@"scope\nset value 2\nhalt\nend_scope" error:&error];
+        NSString *haltScopeOutput = [VKEngine run:haltScopeCode ui:[NSMutableArray array] variables:haltScopeVariables error:&error];
+        if (!haltScopeOutput || [haltScopeVariables[@"value"] integerValue] != 1) { NSLog(@"Scope halt failed: %@ / %@", error, haltScopeVariables); return 179; }
+        NSData *crossingScopeCode = [VKEngine compile:@"jump inside\nscope\nlabel inside\nend_scope" error:&error];
+        if ([VKEngine run:crossingScopeCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 180;
+        NSData *outwardScopeCode = [VKEngine compile:@"scope\njump outside\nend_scope\nlabel outside" error:&error];
+        if ([VKEngine run:outwardScopeCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 181;
+        NSData *scopedCallbackCode = [VKEngine compile:@"import ui\nwindow \"Scoped callback\" 100 100\nui_button \"Button\" 0 0 10 10 \"\"\nui_id \"button\"\nui_onclick \"button\" clicked\nscope\nlabel clicked\nend_scope" error:&error];
+        if ([VKEngine run:scopedCallbackCode error:&error] || ![error containsString:@"crosses a scope boundary"]) return 182;
+        if (!expect(@"list items\nlist_append items 1\nlist_append items 2\nlist_set items 0 \"one\"\nlist_remove items 1\nmap stats\nmap_set stats \"health\" 100\nmap_set stats \"health\" 90\nset has_health $stats\ncontains has_health \"health\"\nmap_remove stats \"health\"\nempty stats\nout $items\nout $has_health\nout $stats", @"[\"one\"]\n1\n1\n")) return 165;
+        if (!expect(@"list empty\nunless $empty empty_list\nout \"bad\"\nlabel empty_list\nmap populated\nmap_set populated \"key\" 1\nif $populated nonempty_map\nout \"bad\"\nlabel nonempty_map\nout \"ok\"", @"ok\n")) return 166;
+        if ([VKEngine diagnose:@"list items\nlist_append items 1\nlist_get item $items 0\nout $item\nhalt"].count != 0) return 167;
+        if ([VKEngine run:[VKEngine compile:@"import ui\nwindow \"Frame collections\" 100 100\nui_scene2d 0 0 100 100\nui_frame2d\nlist items\nui_end_frame2d" error:&error] ui:[NSMutableArray array] error:&error] ||
+            ![error isEqualToString:@"Frame callbacks allow variable, branch, and 2D action instructions only."]) return 168;
+        if ([VKEngine run:[VKEngine compile:@"list items\nlist_get item $items -1" error:&error] error:&error] ||
+            ![error isEqualToString:@"List index must be a nonnegative integer."]) return 161;
+        if ([VKEngine run:[VKEngine compile:@"list items\nlist_get item $items 0" error:&error] error:&error] ||
+            ![error isEqualToString:@"List index is out of bounds."]) return 162;
+        if ([VKEngine run:[VKEngine compile:@"map stats\nmap_get value $stats \"missing\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"Map key does not exist."]) return 163;
+        if ([VKEngine run:[VKEngine compile:@"map stats\nmap_set stats 1 \"bad\"" error:&error] error:&error] ||
+            ![error isEqualToString:@"Map keys must be text without NUL characters."]) return 164;
         if (!expect(@"text message \"Hello\"\nencode message \"base64\"\nout $message\ndecode message \"base64\"\nout $message", @"SGVsbG8=\nHello\n")) return 70;
         if (!expect(@"text message \"Hello\"\nencode message \"zstd+base64\"\ndecode message \"base64+zstd\"\nout $message", @"Hello\n")) return 71;
         NSMutableArray *key3DUI = [NSMutableArray array];

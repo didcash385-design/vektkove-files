@@ -1,0 +1,32 @@
+list inventory
+list_append inventory "potion"
+list_append inventory 2
+list_set inventory 1 "shield"
+list_get first_item $inventory 0
+list_slice equipment $inventory 0 2
+
+set equipment_count $equipment
+length equipment_count
+out $equipment_count
+out $first_item
+
+map stats
+map_set stats "health" 100
+map_set stats "inventory" $equipment
+
+map player
+map_set player "name" "Ada"
+map_set player "stats" $stats
+map_get player_stats $player "stats"
+map_get health $player_stats "health"
+out $health
+
+set has_shield $equipment
+contains has_shield "shield"
+out $has_shield
+
+set is_player_map $player
+is_map is_player_map
+out $is_player_map
+out $player
+halt
