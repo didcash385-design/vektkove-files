@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #import "VKEngine.h"
+#include "portable/vkmodules.h"
 #include "portable/vkai.h"
 #define VEKTKOVE_MINI3D
 #include "third_party/mini3d/mini3d.c"
@@ -1350,6 +1351,7 @@ static BOOL testInstrumentRendering(NSString *instrument) {
 @interface VKApp : NSObject <NSApplicationDelegate, NSWindowDelegate, NSTextViewDelegate, NSSearchFieldDelegate, NSTableViewDataSource, NSTableViewDelegate, NSOutlineViewDataSource, NSOutlineViewDelegate>
 @property (strong) NSWindow *window;
 @property (strong) NSTextView *editor;
+@property (strong) NSTextField *editorLineStatus;
 @property (strong) NSTextView *output;
 @property (strong) NSURL *fileURL;
 @property (strong) NSURL *pendingURL;
@@ -1400,6 +1402,7 @@ static BOOL testInstrumentRendering(NSString *instrument) {
 @property (strong) NSMutableDictionary<NSString *, NSNumber *> *manualCategoryBaseCounts;
 @property NSUInteger manualCount;
 @property NSUInteger manualPage;
+- (void)updateEditorLineStatus;
 - (void)showUI:(NSArray *)ui;
 - (void)showUI:(NSArray *)ui bytecode:(NSData *)bytecode variables:(NSMutableDictionary *)variables;
 @end
@@ -1460,7 +1463,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     [self createMenu];
     if (self.launcherMode) { [self createLauncherWindow]; return; }
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 1100, 720) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable | NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Vektkove 1.9.1";
+    self.window.title = @"Vektkove 2.0.0";
     self.window.delegate = self;
     self.window.minSize = NSMakeSize(800, 570);
     [self.window center];
@@ -1534,6 +1537,12 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     self.sourceLabel.lineBreakMode = NSLineBreakByTruncatingMiddle;
     self.sourceLabel.autoresizingMask = NSViewMinYMargin | NSViewWidthSizable;
     [content addSubview:self.sourceLabel];
+    self.editorLineStatus = [NSTextField labelWithString:@"Line 1 / 1"];
+    self.editorLineStatus.frame = NSMakeRect(866, 606, 210, 16);
+    self.editorLineStatus.alignment = NSTextAlignmentRight;
+    self.editorLineStatus.font = [NSFont monospacedSystemFontOfSize:11 weight:NSFontWeightRegular];
+    self.editorLineStatus.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+    [content addSubview:self.editorLineStatus];
     NSScrollView *editorScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(245, 70, 831, 525)];
     editorScroll.borderType = NSBezelBorder;
     editorScroll.hasVerticalScroller = YES;
@@ -1547,6 +1556,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     self.editor.automaticDashSubstitutionEnabled = NO;
     editorScroll.documentView = self.editor;
     [content addSubview:editorScroll];
+    [self updateEditorLineStatus];
     NSSegmentedControl *tabs = [NSSegmentedControl segmentedControlWithLabels:@[@"Editor", @"Manual"] trackingMode:NSSegmentSwitchTrackingSelectOne target:self action:@selector(changeTab:)];
     tabs.frame = NSMakeRect(540, 598, 215, 30);
     tabs.selectedSegment = 0;
@@ -1623,7 +1633,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     NSAttributedString *credits = [[NSAttributedString alloc] initWithString:creditText attributes:@{NSFontAttributeName:[NSFont systemFontOfSize:10]}];
     [NSApp orderFrontStandardAboutPanelWithOptions:@{
         NSAboutPanelOptionApplicationName: @"Vektkove",
-        NSAboutPanelOptionApplicationVersion: @"1.9.1",
+        NSAboutPanelOptionApplicationVersion: @"2.0.0",
         NSAboutPanelOptionCredits: credits
     }];
 }
@@ -1819,7 +1829,21 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     self.window.documentEdited = ![self.editor.string isEqualToString:self.savedSource];
     [self updateSourceLabel];
 }
+- (void)updateEditorLineStatus {
+    if (!self.editorLineStatus || !self.editor) return;
+    NSString *source = self.editor.string ?: @"";
+    NSUInteger position = MIN(self.editor.selectedRange.location, source.length);
+    NSUInteger line = 1, total = 1;
+    for (NSUInteger index = 0; index < source.length; index++) {
+        if ([source characterAtIndex:index] == '\n') {
+            total++;
+            if (index < position) line++;
+        }
+    }
+    self.editorLineStatus.stringValue = [NSString stringWithFormat:@"Line %lu / %lu", (unsigned long)line, (unsigned long)total];
+}
 - (void)updateSourceLabel {
+    [self updateEditorLineStatus];
     if (self.manualView && !self.manualView.hidden) { self.sourceLabel.stringValue = @"COMMAND MANUAL"; return; }
     NSString *name = self.fileURL.lastPathComponent ?: @"UNTITLED";
     self.sourceLabel.stringValue = [NSString stringWithFormat:@"SOURCE  /  %@%@", name, self.window.documentEdited ? @" *" : @""];
@@ -2082,7 +2106,7 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
 - (void)compileFile:(id)sender {
     (void)sender;
     NSString *error = nil;
-    NSData *code = [VKEngine compile:self.editor.string error:&error];
+    NSData *code = [VKEngine compile:self.editor.string sourcePath:self.fileURL.path error:&error];
     if (!code) { self.output.string = error; return; }
     NSSavePanel *panel = [NSSavePanel savePanel];
     panel.allowedContentTypes = @[[UTType typeWithFilenameExtension:@"vkb"]];
@@ -2102,11 +2126,11 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     }
     if (!self.incomingSource && !self.fileURL) { self.output.string = @"Open a .vk file before testing."; return; }
     NSString *error = nil;
-    NSArray<NSString *> *diagnostics = [VKEngine diagnose:self.editor.string];
+    NSArray<NSString *> *diagnostics = [VKEngine diagnose:self.editor.string sourcePath:self.fileURL.path];
     NSUInteger errorCount = 0;
     for (NSString *line in diagnostics) if ([line hasPrefix:@"Error"]) errorCount++;
     NSString *report = diagnostics.count ? [[diagnostics componentsJoinedByString:@"\n"] stringByAppendingFormat:@"\n%lu error%@, %lu warning%@.\n", (unsigned long)errorCount, errorCount == 1 ? @"" : @"s", (unsigned long)(diagnostics.count - errorCount), diagnostics.count - errorCount == 1 ? @"" : @"s"] : @"";
-    NSData *code = [VKEngine compile:self.editor.string error:&error];
+    NSData *code = [VKEngine compile:self.editor.string sourcePath:self.fileURL.path error:&error];
     if (!code) { self.output.string = errorCount ? [report stringByAppendingString:@"Not run: fix the errors above."] : [@"Compile error: " stringByAppendingString:error]; return; }
     if (errorCount) { self.output.string = [report stringByAppendingString:@"Not run: fix the errors above."]; return; }
     NSMutableArray *ui = [NSMutableArray array];
@@ -2118,6 +2142,25 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
 }
 
 - (NSTask *)startLauncherWithSource:(NSString *)source arguments:(NSArray<NSString *> *)arguments output:(NSPipe *)output error:(NSError **)error {
+    if (self.fileURL.path.length) {
+        NSData *encoded = [source dataUsingEncoding:NSUTF8StringEncoding];
+        VkModuleSource expanded = {0};
+        char message[1024] = {0};
+        if (!encoded || !vk_modules_expand(self.fileURL.fileSystemRepresentation, encoded.bytes, encoded.length,
+                &expanded, message, sizeof(message))) {
+            if (error) *error = [NSError errorWithDomain:@"Vektkove" code:1
+                    userInfo:@{NSLocalizedDescriptionKey: [NSString stringWithUTF8String:message] ?: @"Could not expand source imports."}];
+            return nil;
+        }
+        NSString *expandedSource = [[NSString alloc] initWithBytes:expanded.source length:expanded.length encoding:NSUTF8StringEncoding];
+        vk_modules_free(&expanded);
+        if (!expandedSource) {
+            if (error) *error = [NSError errorWithDomain:@"Vektkove" code:2
+                    userInfo:@{NSLocalizedDescriptionKey: @"Expanded source is not valid UTF-8."}];
+            return nil;
+        }
+        source = expandedSource;
+    }
     NSURL *folder = [NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent];
     NSTask *task = [[NSTask alloc] init];
     task.executableURL = [folder URLByAppendingPathComponent:@"VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher"];
@@ -3132,6 +3175,10 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
     [self.builderCodeWindow makeKeyAndOrderFront:nil];
 }
 - (void)textViewDidChangeSelection:(NSNotification *)notification {
+    if (notification.object == self.editor) {
+        [self updateEditorLineStatus];
+        return;
+    }
     if (notification.object != self.builderCodeView) return;
     NSUInteger position = MIN(self.builderCodeView.selectedRange.location, self.builderCodeView.string.length);
     NSString *prefix = [self.builderCodeView.string substringToIndex:position];
@@ -3265,6 +3312,17 @@ int main(int argc, const char *argv[]) {
                 BOOL hasAIButton = NO;
                 for (NSView *view in delegate.window.contentView.subviews) if ([view isKindOfClass:NSButton.class] && ((NSButton *)view).action == @selector(generateAICode:)) hasAIButton = YES;
                 if (!hasAIButton) return 132;
+                NSString *previousSource = delegate.editor.string;
+                delegate.editor.string = @"first\nsecond\nthird";
+                delegate.savedSource = delegate.editor.string;
+                delegate.window.documentEdited = NO;
+                [delegate.editor setSelectedRange:NSMakeRange(8, 0)];
+                [delegate textViewDidChangeSelection:[NSNotification notificationWithName:NSTextViewDidChangeSelectionNotification object:delegate.editor]];
+                if (![delegate.editorLineStatus.stringValue isEqualToString:@"Line 2 / 3"]) return 133;
+                delegate.editor.string = previousSource;
+                delegate.savedSource = previousSource;
+                delegate.window.documentEdited = NO;
+                [delegate updateEditorLineStatus];
             }
             for (NSAppearanceName name in @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]) {
                 NSAppearance *appearance = [NSAppearance appearanceNamed:name];

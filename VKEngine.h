@@ -27,12 +27,15 @@ VKUIMesh3D,
 		VKUIOnClick,
 		VKList, VKListAppend, VKListGet, VKListSet, VKListRemove, VKListSlice,
 		VKIsList, VKIsMap, VKMap, VKMapSet, VKMapGet, VKMapRemove, VKMapHas, VKFormat, VKScope, VKEndScope,
-	VKFunction, VKEndFunction, VKCall, VKReturn
+	VKFunction, VKEndFunction, VKCall, VKReturn, VKNativeImport, VKNativeCall,
+	VKTry, VKEndTry
 };
 
 @interface VKEngine : NSObject
 + (NSData *)compile:(NSString *)source error:(NSString **)error;
++ (NSData *)compile:(NSString *)source sourcePath:(NSString *)sourcePath error:(NSString **)error;
 + (NSArray<NSString *> *)diagnose:(NSString *)source;
++ (NSArray<NSString *> *)diagnose:(NSString *)source sourcePath:(NSString *)sourcePath;
 + (NSString *)run:(NSData *)bytecode error:(NSString **)error;
 + (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui error:(NSString **)error;
 + (NSString *)run:(NSData *)bytecode ui:(NSMutableArray *)ui variables:(NSMutableDictionary *)variables error:(NSString **)error;

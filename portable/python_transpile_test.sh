@@ -30,7 +30,7 @@ if "$PORTABLE" transpile-python "$WORK/unsupported.py" > /dev/null 2> "$WORK/por
 fi
 grep -F 'Line 1: unsupported Python syntax: import os' "$WORK/native.err" >/dev/null
 grep -F 'Line 1: unsupported Python syntax: import os' "$WORK/portable.err" >/dev/null
-printf 'for value in range(3):\n    print(value)\n' > "$WORK/unsupported-loop.py"
+printf 'for value in values:\n    print(value)\n' > "$WORK/unsupported-loop.py"
 if "$NATIVE" transpile-python "$WORK/unsupported-loop.py" > /dev/null 2> "$WORK/native-loop.err"; then
     echo "native transpiler accepted unsupported for-loop syntax" >&2
     exit 1
@@ -39,6 +39,24 @@ if "$PORTABLE" transpile-python "$WORK/unsupported-loop.py" > /dev/null 2> "$WOR
     echo "portable transpiler accepted unsupported for-loop syntax" >&2
     exit 1
 fi
-grep -F 'Line 1: unsupported Python syntax: for value in range(3):' "$WORK/native-loop.err" >/dev/null
-grep -F 'Line 1: unsupported Python syntax: for value in range(3):' "$WORK/portable-loop.err" >/dev/null
+grep -F 'Line 1: for loops require' "$WORK/native-loop.err" >/dev/null
+grep -F 'Line 1: for loops require' "$WORK/portable-loop.err" >/dev/null
+cat > "$WORK/range.py" <<'PY'
+for value in range(5):
+    if value == 1:
+        continue
+    if value == 4:
+        break
+    print(value)
+for value in range(2, 5):
+    print(value)
+PY
+"$NATIVE" transpile-python "$WORK/range.py" "$WORK/range-native.vk"
+"$PORTABLE" transpile-python "$WORK/range.py" "$WORK/range-portable.vk"
+cmp "$WORK/range-native.vk" "$WORK/range-portable.vk"
+"$NATIVE" run "$WORK/range-native.vk" > "$WORK/range-native.out"
+"$PORTABLE" run "$WORK/range-native.vk" > "$WORK/range-portable.out"
+cmp "$WORK/range-native.out" "$WORK/range-portable.out"
+printf '0\n2\n3\n2\n3\n4\n' > "$WORK/range-expected.out"
+cmp "$WORK/range-expected.out" "$WORK/range-native.out"
 echo "Python subset transpiler tests passed"

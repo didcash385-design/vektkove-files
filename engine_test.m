@@ -89,7 +89,14 @@ int main(void) {
         [@"{\"format\":\"VKGS\",\"version\":1,\"variables\":{}} trailing" writeToFile:invalidSavePath atomically:YES encoding:NSUTF8StringEncoding error:nil];
         NSData *invalidSaveCode = [VKEngine compile:[NSString stringWithFormat:@"load \"%@\"", invalidSavePath] error:&error];
         if ([VKEngine run:invalidSaveCode error:&error] || ![error containsString:@"Invalid Vektkove game save"]) return 145;
+        NSString *caughtSaveSource = [NSString stringWithFormat:@"try caught_save save_error\nload \"%@\"\nend_try\nlabel caught_save\nout $save_error", invalidSavePath];
+        NSData *caughtSaveCode = [VKEngine compile:caughtSaveSource error:&error];
+        NSString *caughtSaveOutput = caughtSaveCode ? [VKEngine run:caughtSaveCode error:&error] : nil;
+        if (![caughtSaveOutput containsString:@"Invalid Vektkove game save"]) return 158;
         [NSFileManager.defaultManager removeItemAtPath:invalidSavePath error:nil];
+        if (!expect(@"list items\ntry caught_collection collection_error\nlist_get missing $items 0\nend_try\nlabel caught_collection\nout $collection_error",
+                @"List index is out of bounds.\n")) return 159;
+        if ([VKEngine compile:@"end_try" error:&error] || ![error containsString:@"no matching try"]) return 160;
         if ([VKEngine compile:@"unknown" error:&error] != nil) return 2;
         if ([VKEngine compile:@"window \"Missing import\" 400 300" error:&error] || ![error containsString:@"import ui"]) return 45;
         if ([VKEngine compile:@"window \"Late import\" 400 300\nimport ui" error:&error] || ![error containsString:@"must come before"]) return 46;
@@ -112,11 +119,15 @@ int main(void) {
             if ([@[@"function", @"fn"] containsObject:base]) opcode = VKFunction;
             else if ([@[@"end_function", @"end_fn"] containsObject:base]) opcode = VKEndFunction;
             else if ([@[@"call", @"invoke"] containsObject:base]) opcode = VKCall;
+            else if ([base isEqualToString:@"try"]) opcode = VKTry;
+            else if ([base isEqualToString:@"end_try"]) opcode = VKEndTry;
             else if ([base isEqualToString:@"return"]) opcode = VKReturn;
             if (opcode == VKFunction) scopeSuffix = @"\nend_function";
             else if (opcode == VKEndFunction) scopePrefix = @"function target\n";
             else if (opcode == VKReturn) { scopePrefix = @"function target\n"; scopeSuffix = @"\nend_function"; }
             else if (opcode == VKCall) scopePrefix = @"function target\nend_function\n";
+            else if (opcode == VKTry) scopeSuffix = @"\nend_try\nlabel value";
+            else if (opcode == VKEndTry) scopePrefix = @"try target failure\nlabel target\n";
             BOOL matched = NO;
             for (NSUInteger count = 0; count <= 7; count++) {
                 NSString *arguments = opcode == VKCall ? (count ? [@" result target" stringByAppendingString:[@" value" stringByPaddingToLength:count * 6 withString:@" value" startingAtIndex:0]] : @" result target") :

@@ -47,6 +47,31 @@ try {
   const trailing = run();
   assert.notEqual(trailing.status, 0);
   assert.match(trailing.stderr, /Invalid Vektkove game save/);
+  await writeFile(sourcePath, [
+    'try caught_load load_error',
+    'load "invalid.json"',
+    'end_try',
+    'label caught_load',
+    'out $load_error',
+  ].join('\n'));
+  const caughtLoad = run();
+  assert.equal(caughtLoad.status, 0, caughtLoad.stderr);
+  assert.match(caughtLoad.stdout, /Invalid Vektkove game save/);
+  await writeFile(sourcePath, [
+    'list items',
+    'try caught_collection collection_error',
+    'list_get missing $items 0',
+    'end_try',
+    'label caught_collection',
+    'out $collection_error',
+  ].join('\n'));
+  const caughtCollection = run();
+  assert.equal(caughtCollection.status, 0, caughtCollection.stderr);
+  assert.match(caughtCollection.stdout, /index is out of bounds/);
+  await writeFile(sourcePath, 'end_try');
+  const unmatchedTry = run();
+  assert.notEqual(unmatchedTry.status, 0);
+  assert.match(unmatchedTry.stderr, /end_try.*match.*try/);
 
   await writeFile(sourcePath, 'track score 4\nsave "slot.json"\nset transient 1\nload "slot.json"\nout $transient');
   const replaced = run();

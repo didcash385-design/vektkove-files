@@ -30,12 +30,12 @@ typedef struct {
     Translator *translator;
 } Expression;
 
-typedef enum { BLOCK_FUNCTION, BLOCK_IF, BLOCK_WHILE } BlockType;
+typedef enum { BLOCK_FUNCTION, BLOCK_IF, BLOCK_WHILE, BLOCK_FOR } BlockType;
 
 typedef struct {
     BlockType type;
     size_t indent;
-    char start[64], otherwise[64], end[64];
+    char start[64], otherwise[64], end[64], continue_label[64], iterator[64];
     int has_else, has_body;
 } Block;
 
@@ -552,10 +552,69 @@ static int expression_value(Translator *translator, const char *source, ExprValu
     return 1;
 }
 
+static int split_range_arguments(Translator *translator, const char *source,
+        char arguments[2][2048], size_t *argument_count) {
+    size_t length = strlen(source);
+    if (strncmp(source, "range(", 6) || length < 7 || source[length - 1] != ')')
+        return fail(translator, "Line %zu: for loops require range(stop) or range(start, stop).", translator->line_number);
+    *argument_count = 0;
+    const char *start = source + 6;
+    const char *end = source + length - 1;
+    const char *part = start;
+    unsigned parentheses = 0, brackets = 0, braces = 0;
+    char quote = '\0';
+    int escaped = 0;
+    for (const char *cursor = start; cursor <= end; cursor++) {
+        char character = cursor == end ? ',' : *cursor;
+        if (quote) {
+            if (escaped) escaped = 0;
+            else if (character == '\\') escaped = 1;
+            else if (character == quote) quote = '\0';
+            continue;
+        }
+        if (character == '\'' || character == '"') { quote = character; continue; }
+        if (character == '(') parentheses++;
+        else if (character == ')') {
+            if (!parentheses) return fail(translator, "Line %zu: malformed range() arguments.", translator->line_number);
+            parentheses--;
+        } else if (character == '[') brackets++;
+        else if (character == ']') {
+            if (!brackets) return fail(translator, "Line %zu: malformed range() arguments.", translator->line_number);
+            brackets--;
+        } else if (character == '{') braces++;
+        else if (character == '}') {
+            if (!braces) return fail(translator, "Line %zu: malformed range() arguments.", translator->line_number);
+            braces--;
+        } else if (character == ',' && !parentheses && !brackets && !braces) {
+            if (*argument_count == 2)
+                return fail(translator, "Line %zu: range() supports one or two arguments in this translator subset.", translator->line_number);
+            const char *trimmed_start = part;
+            const char *trimmed_end = cursor;
+            while (trimmed_start < trimmed_end && isspace((unsigned char)*trimmed_start)) trimmed_start++;
+            while (trimmed_end > trimmed_start && isspace((unsigned char)trimmed_end[-1])) trimmed_end--;
+            size_t argument_length = (size_t)(trimmed_end - trimmed_start);
+            if (!argument_length || argument_length >= sizeof(arguments[0]))
+                return fail(translator, "Line %zu: malformed range() arguments.", translator->line_number);
+            memcpy(arguments[*argument_count], trimmed_start, argument_length);
+            arguments[*argument_count][argument_length] = '\0';
+            (*argument_count)++;
+            part = cursor + 1;
+        }
+    }
+    if (quote || parentheses || brackets || braces || !*argument_count)
+        return fail(translator, "Line %zu: malformed range() arguments.", translator->line_number);
+    return 1;
+}
+
 static int close_block(Translator *translator, Block *block) {
     if (block->type == BLOCK_FUNCTION) return emit(translator, "end_function");
     else if (block->type == BLOCK_WHILE) {
         return emit(translator, "jump %s", block->start) && emit(translator, "label %s", block->end);
+    } else if (block->type == BLOCK_FOR) {
+        return emit(translator, "label %s", block->continue_label) &&
+                emit(translator, "add %s 1", block->iterator) &&
+                emit(translator, "jump %s", block->start) &&
+                emit(translator, "label %s", block->end);
     } else if (block->has_else) return emit(translator, "label %s", block->end);
     return emit(translator, "label %s", block->otherwise);
 }
@@ -703,6 +762,56 @@ static int translate_source(Translator *translator, const char *source, size_t l
                     !emit(translator, "unless $%s %s", condition.name, block->end)) return 0;
             continue;
         }
+        if (!strncmp(content, "for ", 4) && content[strlen(content) - 1] == ':') {
+            char *in_range = strstr(content + 4, " in range(");
+            if (!in_range) return fail(translator, "Line %zu: for loops require 'for name in range(stop)' or 'for name in range(start, stop)'.", translator->line_number);
+            size_t name_length = (size_t)(in_range - (content + 4));
+            if (!name_length || name_length >= 64)
+                return fail(translator, "Line %zu: invalid for-loop variable.", translator->line_number);
+            char iterator[64];
+            memcpy(iterator, content + 4, name_length);
+            iterator[name_length] = '\0';
+            if (!valid_identifier(iterator))
+                return fail(translator, "Line %zu: invalid for-loop variable.", translator->line_number);
+            char range_source[2048];
+            const char *range = in_range + 4;
+            size_t range_length = strlen(range) - 1;
+            if (!range_length || range_length >= sizeof(range_source))
+                return fail(translator, "Line %zu: malformed range() loop.", translator->line_number);
+            memcpy(range_source, range, range_length);
+            range_source[range_length] = '\0';
+            char arguments[2][2048];
+            size_t argument_count = 0;
+            if (!split_range_arguments(translator, range_source, arguments, &argument_count))
+                return 0;
+            ExprValue start_value, stop_value;
+            if (argument_count == 1) {
+                if (!expression_value(translator, arguments[0], &stop_value)) return 0;
+                if (!emit(translator, "set %s 0", iterator)) return 0;
+            } else {
+                if (!expression_value(translator, arguments[0], &start_value) ||
+                        !expression_value(translator, arguments[1], &stop_value) ||
+                        !emit(translator, "set %s $%s", iterator, start_value.name)) return 0;
+            }
+            remember_kind(translator, iterator, 0);
+            if (translator->block_count >= 128)
+                return fail(translator, "Line %zu: block nesting is too deep.", translator->line_number);
+            Block *block = &translator->blocks[translator->block_count++];
+            memset(block, 0, sizeof(*block));
+            block->type = BLOCK_FOR;
+            block->indent = indent;
+            snprintf(block->iterator, sizeof(block->iterator), "%s", iterator);
+            new_label(translator, block->start);
+            new_label(translator, block->continue_label);
+            new_label(translator, block->end);
+            char condition[64];
+            new_temporary(translator, condition);
+            if (!emit(translator, "label %s", block->start) ||
+                    !emit(translator, "set %s $%s", condition, iterator) ||
+                    !emit(translator, "less %s $%s", condition, stop_value.name) ||
+                    !emit(translator, "unless $%s %s", condition, block->end)) return 0;
+            continue;
+        }
         if (!strcmp(content, "pass")) continue;
         const char *append_method = strstr(content, ".append(");
         if (append_method && content[strlen(content) - 1] == ')') {
@@ -724,9 +833,13 @@ static int translate_source(Translator *translator, const char *source, size_t l
         if (!strcmp(content, "break") || !strcmp(content, "continue")) {
             Block *loop = NULL;
             for (size_t index = translator->block_count; index; index--)
-                if (translator->blocks[index - 1].type == BLOCK_WHILE) { loop = &translator->blocks[index - 1]; break; }
-            if (!loop) return fail(translator, "Line %zu: %s is only supported inside while loops.", translator->line_number, content);
-            if (!emit(translator, "jump %s", !strcmp(content, "break") ? loop->end : loop->start)) return 0;
+                if (translator->blocks[index - 1].type == BLOCK_WHILE || translator->blocks[index - 1].type == BLOCK_FOR) {
+                    loop = &translator->blocks[index - 1]; break;
+                }
+            if (!loop) return fail(translator, "Line %zu: %s is only supported inside loops.", translator->line_number, content);
+            const char *target = !strcmp(content, "break") ? loop->end :
+                    loop->type == BLOCK_FOR ? loop->continue_label : loop->start;
+            if (!emit(translator, "jump %s", target)) return 0;
             continue;
         }
         if (!strncmp(content, "return ", 7)) {
@@ -745,7 +858,7 @@ static int translate_source(Translator *translator, const char *source, size_t l
         if (!strncmp(content, "import ", 7) || !strncmp(content, "from ", 5) || !strncmp(content, "class ", 6) ||
                 !strncmp(content, "try:", 4) || !strncmp(content, "with ", 5) || !strncmp(content, "async ", 6) ||
                 !strncmp(content, "await ", 6) || !strncmp(content, "yield", 5) || *content == '@' ||
-                !strncmp(content, "for ", 4) || !strncmp(content, "elif ", 5))
+                !strncmp(content, "elif ", 5))
             return fail(translator, "Line %zu: unsupported Python syntax: %s", translator->line_number, content);
         const char *assignment = NULL;
         for (const char *cursor = content; *cursor; cursor++) {

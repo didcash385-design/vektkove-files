@@ -1,4 +1,4 @@
-# Vektkove 1.9.1 Manual
+# Vektkove 2.0.0 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -71,6 +71,46 @@ out $product
 
 `return` requires one value and must appear inside a function. Definitions are skipped during ordinary execution and may appear before or after their call sites. Calls must match a defined function's argument count. Function definitions cannot nest or begin/end inside a `scope`.
 
+### Recoverable Errors
+
+`try catch_label error_variable` handles failures from list/map operations and game-state `save` or `load`. On failure, the runtime stores the error message in the named variable and jumps to the catch label; `end_try` closes the handler on the normal path.
+
+```text
+list inventory
+try caught error
+list_get item $inventory 0
+end_try
+jump done
+label caught
+out $error
+label done
+```
+
+Handlers must begin and end in the same function and scope. Errors from other instructions, or failures in a different function or nested scope, remain fatal and stop execution.
+
+### Source Modules
+
+In the 2.0 development build, import another `.vk` file with a quoted relative path:
+
+```text
+import "modules/strings.vk"
+```
+
+Paths are resolved from the file containing the import, not from the shell's working directory. Imports can be nested; each resolved file is included only once, even when multiple modules import it. Missing files, malformed imports, and import cycles report the importing file and line. The built-in `import ui` remains separate and must still precede UI instructions.
+
+### Native Libraries
+
+The 2.0 development build can load a native shared library and call its single JSON-ABI entry point:
+
+```text
+import native math "./lib/math.dylib"
+native_call total math add $left $right
+```
+
+Use the platform's library extension (`.dylib`, `.so`, or `.dll`). Relative paths resolve from the source file containing the import. The library is loaded when the import instruction runs and remains loaded for the process. Compiled `.vkb` files retain the resolved library path, so the library must remain available at that path when the bytecode runs.
+
+Native libraries export `vektkove_call` as declared in `portable/vknative_abi.h`. The host calls it with a function name, a UTF-8 JSON array of arguments, and host-owned result and error buffers with explicit capacities. Return `0` for success and write one JSON result; return nonzero and write an error message on failure. Arguments and results support JSON strings, finite numbers, booleans, arrays, and objects. JSON `null` is not representable in Vektkove state. Native code executes in-process with the permissions of Vektkove; only load libraries you trust.
+
 ### Python Subset Translator
 
 The command-line tools include a self-contained, incremental Python-to-Vektkove source translator:
@@ -80,9 +120,21 @@ The command-line tools include a self-contained, incremental Python-to-Vektkove 
 ./vk run example.vk
 ```
 
-`vkport` supports the same command. Omit `example.vk` to write translated source to standard output. The translator supports top-level `def` functions with positional parameters, value-returning `return`, assignments, arithmetic and comparisons, `if`/`else`, `while`, `break`/`continue`, one-expression `print`, list and string-keyed dictionary literals, indexing and assignment, `list.append`, and `len`. See `examples/python_subset.py`.
+`vkport` supports the same command. Omit `example.vk` to write translated source to standard output. The translator supports top-level `def` functions with positional parameters, value-returning `return`, assignments, arithmetic and comparisons, `if`/`else`, `while`, `for` loops over `range(stop)` or `range(start, stop)`, `break`/`continue`, one-expression `print`, list and string-keyed dictionary literals, indexing and assignment, `list.append`, and `len`. These `range` loops use a step of 1; the optional Python `step` argument is not supported. See `examples/python_subset.py`.
 
-This is not a general Python runtime or a way to run arbitrary PyPI packages. Imports (including `pip` packages), classes, `for`, `elif`, exceptions, comprehensions, decorators, async syntax, default or keyword arguments, multiline expressions, `None`, and many other Python constructs are unsupported and reported with a source line number. Boolean `and`/`or` expressions are eager rather than short-circuiting. Translation does not install packages, embed CPython, or execute generated source automatically; inspect and compile the generated `.vk` separately.
+This is not a general Python runtime or a way to run arbitrary PyPI packages. Imports (including `pip` packages), classes, `for` loops over iterables other than the supported `range` forms, `elif`, exceptions, comprehensions, decorators, async syntax, default or keyword arguments, multiline expressions, `None`, and many other Python constructs are unsupported and reported with a source line number. Boolean `and`/`or` expressions are eager rather than short-circuiting. Translation does not install packages, embed CPython, or execute generated source automatically; inspect and compile the generated `.vk` separately.
+
+### C, C++, Java, and Lua Subset Translators
+
+The CLI also provides `transpile-c`, `transpile-cpp`, `transpile-java`, and `transpile-lua`. Each emits Vektkove source and can write it to a file or standard output:
+
+```sh
+./vk transpile-c game.c game.vk
+./vk transpile-java Example.java example.vk
+./vk run example.vk
+```
+
+These are deliberately limited source translators, not compilers for the full languages. The C-family translators accept simple typed assignments, functions, braced `if`/`else` and `while`, unit-step increasing `for` loops, basic `printf`/`puts` output, Java `System.out.println`, and a single-expression C++ `std::cout << value << std::endl`. Lua supports local assignments, `if`/`while`, numeric `for`, functions, `print`, and returns. Each is built on the Python-subset expression translator; unsupported constructs fail rather than being silently dropped. Imports, libraries, arbitrary C/C++/Java/Lua APIs, objects/classes, and general formatted I/O are not translated.
 
 ## Instruction Reference
 
@@ -100,6 +152,7 @@ The spellings in the first column are the canonical instructions. Other listed n
 | `end_function` | none | End a function definition. | `end_fn` |
 | `call` | result function argument... | Call a function and store its returned value. | `invoke` |
 | `return` | value | Return a value from the active function. | None |
+| `native_call` | result alias function argument... | Call the named function through an imported native library's JSON ABI. | `vk_native_call`, `do_native_call`, `op_native_call` |
 | `track` | name value | Set a named game statistic. | `track_set`, `game_track`, and prefix variants |
 | `track_add` | name amount | Add to a numeric statistic, starting at zero. | `game_track_add` and prefix variants |
 | `track_count` | name | Increment a named event counter, starting at zero. | `game_track_count` and prefix variants |
@@ -127,6 +180,7 @@ The spellings in the first column are the canonical instructions. Other listed n
 | `if` | value label | Jump if the value is true. | `when`, `branch_if` |
 | `unless` | value label | Jump if the value is false. | `when_not`, `branch_unless` |
 | `import ui` | module | Enable UI instructions. Put it before every UI instruction. | No aliases |
+| `import native alias "path"` | native module | Load a native shared library using a path relative to the importing source. | None |
 | `terminal_run` | keyword | Run only the built-in `help`, `date`, or `pwd` utility. It does not launch a shell. | `run_terminal`, `terminal_command` |
 | `terminal_echo` | value | Write a value and newline to program output. | `echo_terminal` |
 | `terminal_keywords` | none | List terminal utility instructions and supported keywords. | `terminal_help` |
@@ -225,7 +279,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 1.9.1. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 2.0.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -522,10 +576,13 @@ From this folder, run a source file, compile source, run bytecode, or list accep
 ./vk run examples/hello.vk
 ./vk compile examples/hello.vk hello.vkb
 ./vk run hello.vkb
+./vk package examples/hello.vk hello.zip
 ./vk keywords
 ```
 
 `vk run` prints program output to standard output and reports errors to standard error. UI instructions are validated and run, but the command-line program reports that UI requires the native app. The `.vkb` format begins with the `VK01` signature. Run `./vk keywords | wc -l` to count spellings for the current build.
+
+`vk package source.vk|program.vkb output.zip` creates a ZIP containing compiled bytecode, the current host's CLI runtime, and a launcher script. Extract the archive and run `run.sh` on macOS/Linux or `run.bat` on Windows. The package is host-specific and includes no UI renderer, external native libraries, or application installer. Source imports are expanded when packaging; native-library imports keep their resolved paths and still require those libraries to be installed at those paths.
 
 The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator, and can validate UI instructions, but it does not provide the native editor or render graphical UI.
 
@@ -543,7 +600,7 @@ The key file contains exactly 32 random bytes. On macOS and Linux it is created 
 
 ## Limits and Errors
 
-The 1.9.1 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 2.0.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 

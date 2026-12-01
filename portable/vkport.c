@@ -1,6 +1,7 @@
-/* Portable Vektkove compiler and bytecode runner (no UI instructions).
+/* Portable Vektkove compiler and bytecode runner (validates but does not render UI).
  * Compiles .vk source to VK01 bytecode identical to the macOS engine and runs it.
- * Usage: vkport run file.vk|file.vkb | compile file.vk out.vkb | transpile-python file.py [out.vk]
+ * Usage: vkport run file.vk|file.vkb | compile file.vk out.vkb |
+ *        package file.vk|file.vkb out.zip | transpile-{python,c,cpp,java,lua} input [out.vk]
  */
 #ifndef _WIN32
 #define _POSIX_C_SOURCE 200809L
@@ -19,11 +20,15 @@
 #include <sodium.h>
 #include "vkcodec.h"
 #include "vkcrypto.h"
+#include "vkmodules.h"
+#include "vknative.h"
+#include "vkpackage.h"
+#include "vklang.h"
 #include "vkai.h"
 #include "vkpy.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "1.9.1"
+#define VK_VERSION "2.0.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -75,7 +80,8 @@ enum {
     OP_TRACK, OP_TRACKADD, OP_TRACKCOUNT, OP_TRACKMIN, OP_TRACKMAX, OP_TRACKRESET, OP_SAVE, OP_LOAD, OP_UIONCLICK,
     OP_LIST, OP_LISTAPPEND, OP_LISTGET, OP_LISTSET, OP_LISTREMOVE, OP_LISTSLICE,
     OP_ISLIST, OP_ISMAP, OP_MAP, OP_MAPSET, OP_MAPGET, OP_MAPREMOVE, OP_MAPHAS, OP_FORMAT, OP_SCOPE, OP_ENDSCOPE,
-    OP_FUNCTION, OP_ENDFUNCTION, OP_CALL, OP_RETURN
+    OP_FUNCTION, OP_ENDFUNCTION, OP_CALL, OP_RETURN, OP_NATIVEIMPORT, OP_NATIVECALL,
+    OP_TRY, OP_ENDTRY
 };
 
 typedef struct { const char *aliases; int opcode; int arity; } Definition;
@@ -113,7 +119,7 @@ static const Definition definitions[] = {
     {"ui_shortcut shortcut ui_key", OP_UISHORTCUT, 2}, {"ui_note play_note note", OP_UINOTE, 3},
     {"ui_keynote key_note instrument_key", OP_UIKEYNOTE, 4}, {"ui_sound play_sound sound_file", OP_UISOUND, 1},
     {"ui_keyboard instrument_keyboard keyboard", OP_UIKEYBOARD, 2}, {"ui_auto_turn auto_turn ui_rotate", OP_UIAUTOTURN, 1},
-    {"import", OP_IMPORT, 1}, {"ui_id", OP_UIID, 1}, {"ui_bind", OP_UIBIND, 2},
+    {"import", OP_IMPORT, -1}, {"native_call", OP_NATIVECALL, -3}, {"ui_id", OP_UIID, 1}, {"ui_bind", OP_UIBIND, 2},
     {"ui_scene3d scene3d make_scene3d", OP_UISCENE3D, 4}, {"ui_camera3d camera3d scene_camera", OP_UICAMERA3D, 3},
     {"ui_light3d light3d scene_light", OP_UILIGHT3D, 4}, {"ui_box3d box3d cube3d ui_cube", OP_UIBOX3D, 7},
     {"ui_sphere3d sphere3d ui_sphere", OP_UISPHERE3D, 5}, {"ui_cylinder3d cylinder3d ui_cylinder", OP_UICYLINDER3D, 6},
@@ -165,7 +171,8 @@ static const Definition definitions[] = {
     {"map_get get_map", OP_MAPGET, 3}, {"map_remove remove_map", OP_MAPREMOVE, 2},
     {"map_has has_map_key", OP_MAPHAS, 3}, {"scope", OP_SCOPE, 0}, {"end_scope", OP_ENDSCOPE, 0},
     {"function fn", OP_FUNCTION, -1}, {"end_function end_fn", OP_ENDFUNCTION, 0},
-    {"call invoke", OP_CALL, -2}, {"return", OP_RETURN, 1}
+    {"call invoke", OP_CALL, -2}, {"return", OP_RETURN, 1},
+    {"try", OP_TRY, 2}, {"end_try", OP_ENDTRY, 0}
 };
 #define DEFINITION_COUNT (sizeof(definitions) / sizeof(definitions[0]))
 
@@ -278,7 +285,9 @@ static void free_compile_functions(FunctionSignature *functions, size_t function
 static int compile_source(const char *source, size_t length, Buffer *out, char *message, size_t message_size) {
     out->size = 0;
     buffer_append(out, "VK01", 4);
-    size_t line_start = 0, line_number = 1, scope_depth = 0;
+    size_t line_start = 0, line_number = 1, scope_depth = 0, try_depth = 0;
+    size_t try_scope_depths[1024];
+    int try_function_owners[1024];
     int imported_ui = 0, saw_ui = 0, declared_role = 0, saw_instruction = 0;
     FunctionSignature *functions = NULL;
     size_t function_count = 0;
@@ -307,6 +316,12 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 return 0;
             }
             if (command.opcode == OP_FUNCTION) {
+                if (try_depth) {
+                    snprintf(message, message_size, "Line %zu: A function cannot begin inside a try block.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
                 if (active_function) {
                     snprintf(message, message_size, "Line %zu: Functions cannot be nested.", line_number);
                     free_tokens(tokens, count);
@@ -362,8 +377,8 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 }
                 function_count++;
             } else if (command.opcode == OP_ENDFUNCTION) {
-                if (!active_function || scope_depth) {
-                    snprintf(message, message_size, "Line %zu: end_function has no matching function or an open scope.", line_number);
+                if (!active_function || scope_depth || try_depth) {
+                    snprintf(message, message_size, "Line %zu: end_function has no matching function or an open scope or try.", line_number);
                     free_tokens(tokens, count);
                     free_compile_functions(functions, function_count, calls, call_count, active_function);
                     return 0;
@@ -401,7 +416,39 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 }
                 call_count++;
             }
+            if (command.opcode == OP_TRY) {
+                if (!valid_name(tokens[1]) || !valid_name(tokens[2])) {
+                    snprintf(message, message_size, "Line %zu: try needs a catch label and valid error variable.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                if (try_depth == sizeof(try_scope_depths) / sizeof(try_scope_depths[0])) {
+                    snprintf(message, message_size, "Line %zu: Maximum nested try depth exceeded.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                try_scope_depths[try_depth] = scope_depth;
+                try_function_owners[try_depth] = active_function != NULL;
+                try_depth++;
+            } else if (command.opcode == OP_ENDTRY) {
+                if (!try_depth || try_scope_depths[try_depth - 1] != scope_depth ||
+                        try_function_owners[try_depth - 1] != (active_function != NULL)) {
+                    snprintf(message, message_size, "Line %zu: end_try must match its try function and scope.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                try_depth--;
+            }
             if (command.opcode == OP_ENDSCOPE) {
+                if (try_depth) {
+                    snprintf(message, message_size, "Line %zu: end_scope cannot close a scope with an open try block.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
                 if (!scope_depth) {
                     snprintf(message, message_size, "Line %zu: end_scope has no matching scope.", line_number);
                     free_tokens(tokens, count);
@@ -415,7 +462,13 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                 declared_role = 1;
             } else saw_instruction = 1;
             if (command.opcode == OP_IMPORT) {
-                if (strcmp(tokens[1], "ui")) snprintf(message, message_size, "Line %zu: Only import ui is supported.", line_number);
+                if (count == 4 && !strcmp(tokens[1], "native")) {
+                    size_t path_length = strlen(tokens[3]);
+                    if (!valid_name(tokens[2]) || path_length < 2 || tokens[3][0] != '"' || tokens[3][path_length - 1] != '"')
+                        snprintf(message, message_size, "Line %zu: expected import native alias \"library-path\".", line_number);
+                    else command.opcode = OP_NATIVEIMPORT;
+                } else if (count != 2 || strcmp(tokens[1], "ui"))
+                    snprintf(message, message_size, "Line %zu: expected import ui or import native alias \"library-path\".", line_number);
                 else if (imported_ui) snprintf(message, message_size, "Line %zu: UI is already imported.", line_number);
                 else if (saw_ui) snprintf(message, message_size, "Line %zu: import ui must come before UI instructions.", line_number);
                 else imported_ui = 1;
@@ -434,11 +487,28 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
                     return 0;
                 }
             }
-            unsigned char header[2] = {(unsigned char)command.opcode, (unsigned char)(count - 1 + (command.literal ? 1 : 0))};
+            if (command.opcode == OP_NATIVECALL &&
+                    (!valid_name(tokens[1]) || !valid_name(tokens[2]) || !valid_name(tokens[3]))) {
+                snprintf(message, message_size, "Line %zu: native_call needs a result variable, import alias, and function name.", line_number);
+                free_tokens(tokens, count);
+                free_compile_functions(functions, function_count, calls, call_count, active_function);
+                return 0;
+            }
+            size_t operand_start = command.opcode == OP_NATIVEIMPORT ? 2 : 1;
+            unsigned char header[2] = {(unsigned char)command.opcode,
+                (unsigned char)(count - operand_start + (command.literal ? 1 : 0))};
             buffer_append(out, header, 2);
-            for (size_t operand = 1; operand < count; operand++) append_operand(out, tokens[operand], strlen(tokens[operand]));
+            for (size_t operand = operand_start; operand < count; operand++) append_operand(out, tokens[operand], strlen(tokens[operand]));
             if (command.literal) append_operand(out, command.literal, strlen(command.literal));
-            if (command.opcode == OP_SCOPE) scope_depth++;
+            if (command.opcode == OP_SCOPE) {
+                if (try_depth) {
+                    snprintf(message, message_size, "Line %zu: A try block cannot open a nested scope.", line_number);
+                    free_tokens(tokens, count);
+                    free_compile_functions(functions, function_count, calls, call_count, active_function);
+                    return 0;
+                }
+                scope_depth++;
+            }
         }
         free_tokens(tokens, count);
         if (index < length && source[index] == '\r' && index + 1 < length && source[index + 1] == '\n') index++;
@@ -446,6 +516,7 @@ static int compile_source(const char *source, size_t length, Buffer *out, char *
         line_number++;
     }
     if (scope_depth) { snprintf(message, message_size, "scope is missing end_scope."); free_compile_functions(functions, function_count, calls, call_count, active_function); return 0; }
+    if (try_depth) { snprintf(message, message_size, "try is missing end_try."); free_compile_functions(functions, function_count, calls, call_count, active_function); return 0; }
     if (active_function) {
         snprintf(message, message_size, "Function %s is missing end_function.", active_function);
         free_compile_functions(functions, function_count, calls, call_count, active_function);
@@ -483,6 +554,10 @@ typedef struct {
     Variables *caller_scope_stack;
     size_t caller_scope_depth, caller_scope_capacity;
 } FunctionFrame;
+typedef struct {
+    size_t target, frame_depth, scope_depth;
+    char *error_name;
+} TryHandler;
 
 static size_t runtime_function_at(const RuntimeFunction *functions, size_t count, size_t instruction) {
     for (size_t index = 0; index < count; index++)
@@ -849,6 +924,98 @@ static int assign(Variables *variables, const char *name, Value *value) {
     return 1;
 }
 
+static int recover_try_error(TryHandler *handlers, size_t *handler_count, size_t frame_depth,
+        size_t scope_depth, Variables *variables, char *message, size_t message_size, size_t *index) {
+    if (!*handler_count) return 0;
+    TryHandler *handler = &handlers[*handler_count - 1];
+    if (handler->frame_depth != frame_depth || handler->scope_depth != scope_depth) return 0;
+    Value error_value = {0};
+    const char *description = message[0] ? message : "Runtime error.";
+    error_value.text = copy_text(description, strlen(description));
+    if (!error_value.text || !assign(variables, handler->error_name, &error_value)) {
+        value_clear(&error_value);
+        snprintf(message, message_size, "Out of memory handling try error.");
+        return 0;
+    }
+    *index = handler->target;
+    free(handler->error_name);
+    (*handler_count)--;
+    message[0] = '\0';
+    return 1;
+}
+
+static int invoke_native(Instruction *code, size_t count, Instruction *instruction,
+        Variables *variables, char *message, size_t size) {
+    const char *alias = instruction->operands[1];
+    Instruction *import = NULL;
+    for (size_t index = 0; index < count; index++) {
+        if (code[index].opcode == OP_NATIVEIMPORT && code[index].count == 2 &&
+                !strcmp(code[index].operands[0], alias)) {
+            import = &code[index];
+            break;
+        }
+    }
+    if (!import) {
+        snprintf(message, size, "Unknown native library alias %s.", alias);
+        return 0;
+    }
+    char *library_path = decode_string(import->operands[1]);
+    if (!library_path) {
+        snprintf(message, size, "Invalid native library path for alias %s.", alias);
+        return 0;
+    }
+    cJSON *arguments = cJSON_CreateArray();
+    int good = arguments != NULL;
+    for (size_t index = 3; index < instruction->count && good; index++) {
+        Value value;
+        if (!resolve(instruction->operands[index], variables, &value, message, size)) {
+            good = 0;
+            break;
+        }
+        cJSON *item = value_to_json(&value);
+        value_clear(&value);
+        if (!item || !cJSON_AddItemToArray(arguments, item)) {
+            cJSON_Delete(item);
+            good = 0;
+        }
+    }
+    char *arguments_json = good ? cJSON_PrintUnformatted(arguments) : NULL;
+    cJSON_Delete(arguments);
+    if (!good || !arguments_json) {
+        if (!message[0]) snprintf(message, size, "Could not encode native call arguments.");
+        free(arguments_json);
+        free(library_path);
+        return 0;
+    }
+    const size_t result_capacity = 1024u * 1024u;
+    char *result_json = calloc(result_capacity, 1);
+    char native_error[4096] = {0};
+    good = result_json && vk_native_call(library_path, instruction->operands[2],
+            arguments_json, result_json, result_capacity, native_error, sizeof(native_error));
+    if (!good) {
+        snprintf(message, size, "%s", native_error[0] ? native_error : "Could not allocate native result buffer.");
+        free(result_json);
+        free(arguments_json);
+        free(library_path);
+        return 0;
+    }
+    cJSON *result_item = cJSON_ParseWithOpts(result_json, NULL, 1);
+    Value result;
+    good = result_item && validate_json_value(result_item, 0) && value_from_json(result_item, &result);
+    cJSON_Delete(result_item);
+    if (!good) {
+        snprintf(message, size, "Native function %s returned invalid or unsupported JSON.", instruction->operands[2]);
+    } else if (!assign(variables, instruction->operands[0], &result)) {
+        value_clear(&result);
+        snprintf(message, size, "Out of memory storing native function result.");
+        good = 0;
+    }
+    free(result_json);
+    free(arguments_json);
+    free(library_path);
+    return good;
+}
+
 static void variables_clear(Variables *variables) {
     for (size_t index = 0; index < variables->count; index++) {
         free(variables->items[index].name);
@@ -1189,6 +1356,7 @@ static void release_instructions(Instruction *instructions, size_t count) {
 }
 
 static int arity_of(int opcode) {
+    if (opcode == OP_NATIVEIMPORT) return 2;
     for (size_t i = 0; i < DEFINITION_COUNT; i++) if (definitions[i].opcode == opcode) return definitions[i].arity;
     return INT_MIN;
 }
@@ -1468,50 +1636,105 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             free(functions); release_instructions(code, count); return 0;
         }
     }
+    for (size_t i = 0; i < count; i++) {
+        Instruction *instruction = &code[i];
+        if (instruction->opcode == OP_NATIVEIMPORT) {
+            if (instruction->count != 2 || !valid_name(instruction->operands[0])) {
+                snprintf(message, size, "Invalid native import instruction.");
+                free(functions); release_instructions(code, count); return 0;
+            }
+            char *path = decode_string(instruction->operands[1]);
+            if (!path) {
+                snprintf(message, size, "Invalid native library path for alias %s.", instruction->operands[0]);
+                free(functions); release_instructions(code, count); return 0;
+            }
+            free(path);
+            for (size_t previous = 0; previous < i; previous++) {
+                if (code[previous].opcode == OP_NATIVEIMPORT &&
+                        !strcmp(code[previous].operands[0], instruction->operands[0])) {
+                    snprintf(message, size, "Duplicate native library alias %s.", instruction->operands[0]);
+                    free(functions); release_instructions(code, count); return 0;
+                }
+            }
+        } else if (instruction->opcode == OP_NATIVECALL) {
+            if (instruction->count < 3 || !valid_name(instruction->operands[0]) ||
+                    !valid_name(instruction->operands[1]) || !valid_name(instruction->operands[2])) {
+                snprintf(message, size, "Invalid native_call instruction.");
+                free(functions); release_instructions(code, count); return 0;
+            }
+            size_t native_import = 0;
+            while (native_import < count &&
+                    (code[native_import].opcode != OP_NATIVEIMPORT ||
+                     strcmp(code[native_import].operands[0], instruction->operands[1]))) native_import++;
+            if (native_import == count) {
+                snprintf(message, size, "Unknown native library alias %s.", instruction->operands[1]);
+                free(functions); release_instructions(code, count); return 0;
+            }
+        }
+    }
     size_t *scope_depths = calloc(count ? count : 1, sizeof(*scope_depths));
-    if (!scope_depths) { free(functions); release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
-    size_t lexical_scope_depth = 0;
+    size_t *try_depths = calloc(count ? count : 1, sizeof(*try_depths));
+    if (!scope_depths || !try_depths) { free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); snprintf(message, size, "Out of memory."); return 0; }
+    size_t lexical_scope_depth = 0, lexical_try_depth = 0;
     for (size_t i = 0; i < count; i++) {
         scope_depths[i] = lexical_scope_depth;
+        try_depths[i] = lexical_try_depth;
+        if (code[i].opcode == OP_ENDTRY && !lexical_try_depth) {
+            snprintf(message, size, "end_try has no matching try.");
+            free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
+        }
         if (code[i].opcode == OP_SCOPE) lexical_scope_depth++;
         if (code[i].opcode == OP_ENDSCOPE) {
             if (!lexical_scope_depth) {
                 snprintf(message, size, "end_scope has no matching scope.");
-                free(scope_depths); free(functions); release_instructions(code, count); return 0;
+                free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
             }
             lexical_scope_depth--;
         }
+        if (code[i].opcode == OP_TRY) lexical_try_depth++;
+        if (code[i].opcode == OP_ENDTRY) lexical_try_depth--;
     }
     if (lexical_scope_depth) {
         snprintf(message, size, "scope is missing end_scope.");
-        free(scope_depths); free(functions); release_instructions(code, count); return 0;
+        free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
+    }
+    if (lexical_try_depth) {
+        snprintf(message, size, "try is missing end_try.");
+        free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
     }
     for (size_t function = 0; function < function_count; function++) {
         if (scope_depths[functions[function].start] || scope_depths[functions[function].end]) {
             snprintf(message, size, "Functions must begin and end outside scopes.");
-            free(scope_depths); free(functions); release_instructions(code, count); return 0;
+            free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
         }
     }
     /* collect labels; duplicates are errors */
     for (size_t i = 0; i < count; i++) if (code[i].opcode == OP_LABEL)
-        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); free(scope_depths); free(functions); release_instructions(code, count); return 0; }
+        for (size_t j = i + 1; j < count; j++) if (code[j].opcode == OP_LABEL && !strcmp(code[i].operands[0], code[j].operands[0])) { snprintf(message, size, "Duplicate label."); free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0; }
     for (size_t i = 0; i < count; i++) {
         int op = code[i].opcode;
-        if (op != OP_JUMP && op != OP_IF && op != OP_UNLESS && op != OP_UIONCLICK) continue;
-        const char *target = code[i].operands[op == OP_JUMP ? 0 : op == OP_UIONCLICK ? 1 : 1];
+        if (op != OP_JUMP && op != OP_IF && op != OP_UNLESS &&
+                op != OP_UIONCLICK && op != OP_TRY) continue;
+        const char *target = code[i].operands[op == OP_JUMP || op == OP_TRY ? 0 : op == OP_UIONCLICK ? 1 : 1];
         size_t destination = count;
         for (size_t j = 0; j < count; j++)
             if (code[j].opcode == OP_LABEL && !strcmp(code[j].operands[0], target)) { destination = j; break; }
+        if (op == OP_TRY && destination == count) {
+            snprintf(message, size, "Unknown try catch label %s.", target);
+            free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
+        }
         if (destination < count && ((op == OP_UIONCLICK && scope_depths[destination] != 0) ||
                 (op != OP_UIONCLICK && scope_depths[i] != scope_depths[destination]) ||
+                try_depths[i] != try_depths[destination] ||
                 runtime_function_at(functions, function_count, i) != runtime_function_at(functions, function_count, destination))) {
-            snprintf(message, size, "Control-flow target crosses a scope boundary.");
-            free(scope_depths); free(functions); release_instructions(code, count); return 0;
+            snprintf(message, size, "Control-flow target crosses a scope boundary or try block.");
+            free(scope_depths); free(try_depths); free(functions); release_instructions(code, count); return 0;
         }
     }
     Variables variables = {NULL, 0};
     Variables *scope_stack = NULL; size_t scope_depth = 0, scope_capacity = 0;
     FunctionFrame *frames = NULL; size_t frame_count = 0, frame_capacity = 0;
+    TryHandler *try_handlers = NULL; size_t try_handler_count = 0, try_handler_capacity = 0;
     VKAIContext ai_context;
     vk_ai_init(&ai_context);
     int ok = 0;
@@ -1632,9 +1855,58 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             memset(&scope_stack[scope_depth], 0, sizeof(*scope_stack));
             continue;
         }
+        if (op == OP_TRY) {
+            if (!valid_name(ins->operands[0]) || !valid_name(ins->operands[1])) {
+                snprintf(message, size, "try needs a catch label and valid error variable.");
+                goto done;
+            }
+            if (try_handler_count == try_handler_capacity) {
+                size_t capacity = try_handler_capacity ? try_handler_capacity * 2 : 4;
+                TryHandler *grown = realloc(try_handlers, capacity * sizeof(*try_handlers));
+                if (!grown) { snprintf(message, size, "Out of memory."); goto done; }
+                try_handlers = grown;
+                try_handler_capacity = capacity;
+            }
+            size_t target = 0;
+            while (target < count && (code[target].opcode != OP_LABEL ||
+                    strcmp(code[target].operands[0], ins->operands[0]))) target++;
+            char *error_name = copy_text(ins->operands[1], strlen(ins->operands[1]));
+            if (target == count || !error_name) {
+                free(error_name);
+                if (target == count) snprintf(message, size, "Unknown try catch label %s.", ins->operands[0]);
+                else snprintf(message, size, "Out of memory.");
+                goto done;
+            }
+            try_handlers[try_handler_count++] = (TryHandler){target, frame_count, scope_depth, error_name};
+            continue;
+        }
+        if (op == OP_ENDTRY) {
+            if (!try_handler_count || try_handlers[try_handler_count - 1].frame_depth != frame_count ||
+                    try_handlers[try_handler_count - 1].scope_depth != scope_depth) {
+                snprintf(message, size, "end_try has no matching try in this scope.");
+                goto done;
+            }
+            free(try_handlers[--try_handler_count].error_name);
+            continue;
+        }
         if (op == OP_IMPORT) {
             if (ins->count != 1 || strcmp(ins->operands[0], "ui") || imported_ui || ui_count) { snprintf(message, size, "Place one 'import ui' before all UI instructions."); goto done; }
             imported_ui = 1;
+            continue;
+        }
+        if (op == OP_NATIVEIMPORT) {
+            char *path = decode_string(ins->operands[1]);
+            char native_error[4096] = {0};
+            int loaded = path && vk_native_load(path, native_error, sizeof(native_error));
+            free(path);
+            if (!loaded) {
+                snprintf(message, size, "%s", native_error[0] ? native_error : "Could not load native library.");
+                goto done;
+            }
+            continue;
+        }
+        if (op == OP_NATIVECALL) {
+            if (!invoke_native(code, count, ins, &variables, message, size)) goto done;
             continue;
         }
         int is_ui = (op >= OP_WINDOW && op <= OP_UIINPUT) || (op >= OP_UICOLOR && op <= OP_UIAUTOTURN) || op == OP_UIID || op == OP_UIBIND || op == OP_UIONCLICK || (op >= OP_UISCENE3D && op <= OP_UISPIN3D) || (op >= OP_UISCENE2D && op <= OP_UIKEYMOVE2D) || (op >= OP_UIPHYSICS2D && op <= OP_UIMESH3D) || (op >= OP_UIKEYMOVE3D && op <= OP_UIANIMATE3D);
@@ -2289,7 +2561,8 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 ? save_game_state(&variables, path.text, message, size)
                 : load_game_state(&variables, path.text, message, size);
             value_clear(&path);
-            if (!good) goto done;
+            if (!good && !recover_try_error(try_handlers, &try_handler_count, frame_count,
+                    scope_depth, &variables, message, size, &index)) goto done;
             continue;
         }
         if (op >= OP_TRACK && op <= OP_TRACKRESET) {
@@ -2301,7 +2574,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             continue;
         }
         if ((op >= OP_LIST && op <= OP_LISTSLICE) || (op >= OP_MAP && op <= OP_MAPHAS)) {
-            if (!run_collection_instruction(op, ins, &variables, message, size)) goto done;
+            if (!run_collection_instruction(op, ins, &variables, message, size) &&
+                    !recover_try_error(try_handlers, &try_handler_count, frame_count,
+                            scope_depth, &variables, message, size, &index)) goto done;
             continue;
         }
         const char *name = ins->operands[0];
@@ -2508,8 +2783,11 @@ done:
         free(frames[frame].result_name);
     }
     free(frames);
+    for (size_t handler = 0; handler < try_handler_count; handler++) free(try_handlers[handler].error_name);
+    free(try_handlers);
     free(functions);
     free(scope_depths);
+    free(try_depths);
     release_instructions(code, count);
     return ok;
 }
@@ -2524,6 +2802,73 @@ static int read_file(const char *path, Buffer *buffer) {
     if (ferror(file)) { fclose(file); fprintf(stderr, "Could not read file.\n"); return 0; }
     fclose(file);
     return 1;
+}
+
+static int package_command(const char *source_path, const char *output_path, const char *runtime_path) {
+    const char *source_dot = strrchr(source_path, '.');
+    const char *output_dot = strrchr(output_path, '.');
+    if (!source_dot || (strcasecmp(source_dot, ".vk") && strcasecmp(source_dot, ".vkb"))) {
+        fprintf(stderr, "Package input must be a .vk source or .vkb bytecode file.\n");
+        return 1;
+    }
+    if (!output_dot || strcasecmp(output_dot, ".zip")) {
+        fprintf(stderr, "Package output must use the .zip extension.\n");
+        return 1;
+    }
+    Buffer input = {0};
+    Buffer bytecode = {0};
+    char message[512] = "";
+    if (!read_file(source_path, &input)) return 1;
+    int compiled = 1;
+    if (!strcasecmp(source_dot, ".vkb")) {
+        if (input.size < 4 || memcmp(input.data, "VK01", 4)) {
+            fprintf(stderr, "Invalid Vektkove bytecode.\n");
+            free(input.data);
+            return 1;
+        }
+        bytecode = input;
+        input.data = NULL;
+    } else {
+        if (!valid_utf8(input.data, input.size) || (input.size && memchr(input.data, '\0', input.size))) {
+            fprintf(stderr, "Source must be UTF-8 text without NUL characters.\n");
+            free(input.data);
+            return 1;
+        }
+        VkModuleSource expanded = {0};
+        if (!vk_modules_expand(source_path, (const char *)input.data, input.size,
+                    &expanded, message, sizeof(message))) {
+            fprintf(stderr, "%s\n", message);
+            free(input.data);
+            return 1;
+        }
+        compiled = compile_source(expanded.source, expanded.length, &bytecode, message, sizeof(message));
+        if (!compiled) {
+            char *mapped = vk_modules_map_error(&expanded, message);
+            if (mapped) { snprintf(message, sizeof(message), "%s", mapped); free(mapped); }
+        }
+        vk_modules_free(&expanded);
+        if (!compiled) {
+            fprintf(stderr, "%s\n", message);
+            free(input.data);
+            free(bytecode.data);
+            return 1;
+        }
+    }
+    free(input.data);
+#ifdef _WIN32
+    const char *runtime_name = "vkport.exe";
+#else
+    const char *runtime_name = "vkport";
+#endif
+    int ok = vk_package_create(bytecode.data, bytecode.size, source_path, runtime_path,
+            runtime_name, output_path, message, sizeof(message));
+    free(bytecode.data);
+    if (!ok) {
+        fprintf(stderr, "%s\n", message);
+        return 1;
+    }
+    printf("Created %s\n", output_path);
+    return 0;
 }
 
 /* VKLINK/2 carries authenticated, encrypted UTF-8 text; messages are never evaluated as code. */
@@ -2981,9 +3326,11 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\n.vebr files use authenticated encryption; keep the separate key file private and backed up. transpile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nTranspilers support documented source subsets only; they do not execute arbitrary source or install packages. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "package"))
+        return package_command(argv[2], argv[3], argv[0]);
     if (argc == 3 && !strcmp(argv[1], "keygen")) {
         char message[512] = "";
         if (!vk_bytecode_keygen(argv[2], message, sizeof(message))) {
@@ -2993,7 +3340,10 @@ int main(int argc, char **argv) {
         puts("Created a 32-byte bytecode key. Store it separately from .vebr files.");
         return 0;
     }
-    if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "transpile-python")) {
+    if (argc >= 3 && argc <= 4 &&
+            (!strcmp(argv[1], "transpile-python") || !strcmp(argv[1], "transpile-c") ||
+             !strcmp(argv[1], "transpile-cpp") || !strcmp(argv[1], "transpile-java") ||
+             !strcmp(argv[1], "transpile-lua"))) {
         Buffer python = {0};
         if (!read_file(argv[2], &python)) return 1;
         if (!valid_utf8(python.data, python.size) || (python.size && memchr(python.data, '\0', python.size))) {
@@ -3004,8 +3354,15 @@ int main(int argc, char **argv) {
         char *generated = NULL;
         size_t generated_length = 0;
         char message[512] = "";
-        int translated = vkpy_transpile((const char *)python.data, python.size, &generated,
-                &generated_length, message, sizeof(message));
+        const char *language = !strcmp(argv[1], "transpile-c") ? "c" :
+                !strcmp(argv[1], "transpile-cpp") ? "cpp" :
+                !strcmp(argv[1], "transpile-java") ? "java" :
+                !strcmp(argv[1], "transpile-lua") ? "lua" : NULL;
+        int translated = language ?
+                vklang_transpile(language, (const char *)python.data, python.size, &generated,
+                    &generated_length, message, sizeof(message)) :
+                vkpy_transpile((const char *)python.data, python.size, &generated,
+                    &generated_length, message, sizeof(message));
         free(python.data);
         if (!translated) { fprintf(stderr, "%s\n", message); return 1; }
         Buffer validation = {0};
@@ -3072,6 +3429,7 @@ int main(int argc, char **argv) {
     Buffer input = {0}; char message[512] = "";
     if (!read_file(argv[2], &input)) return 1;
     Buffer bytecode = {0};
+    char *expanded_ast_source = NULL;
     const char *dot = strrchr(argv[2], '.');
     int encrypted_input = vk_bytecode_is_encrypted(input.data, input.size) || (dot && !strcasecmp(dot, ".vebr"));
     if (encrypted_input) {
@@ -3111,14 +3469,29 @@ int main(int argc, char **argv) {
     } else if (dot && !strcasecmp(dot, ".vkb") && run_action) { bytecode = input; input.data = NULL; }
     else {
         if (!valid_utf8(input.data ? input.data : (const unsigned char *)"", input.size)) { fprintf(stderr, "Source must be UTF-8 text.\n"); return 1; }
-        if (!compile_source((const char *)input.data, input.size, &bytecode, message, sizeof(message))) {
+        VkModuleSource expanded = {0};
+        if (!vk_modules_expand(argv[2], (const char *)input.data, input.size, &expanded, message, sizeof(message))) {
+            if (!strcmp(argv[1], "score")) { free(input.data); puts("0"); return 0; }
+            fprintf(stderr, "%s\n", message);
+            free(input.data);
+            return 1;
+        }
+        int compiled = compile_source(expanded.source, expanded.length, &bytecode, message, sizeof(message));
+        if (!compiled) {
+            char *mapped = vk_modules_map_error(&expanded, message);
+            if (mapped) { snprintf(message, sizeof(message), "%s", mapped); free(mapped); }
+        }
+        if (!strcmp(argv[1], "ast")) expanded_ast_source = copy_text(expanded.source, expanded.length);
+        vk_modules_free(&expanded);
+        if (!compiled) {
             if (!strcmp(argv[1], "score")) { free(input.data); free(bytecode.data); puts("0"); return 0; }
             fprintf(stderr, "%s\n", message); free(input.data); free(bytecode.data); return 1;
         }
     }
     if (!strcmp(argv[1], "score")) { free(input.data); free(bytecode.data); puts("1"); return 0; }
     if (!strcmp(argv[1], "ast")) {
-        char *source = copy_text((const char *)(input.data ? input.data : (const unsigned char *)""), input.size);
+        char *source = expanded_ast_source ? expanded_ast_source :
+            copy_text((const char *)(input.data ? input.data : (const unsigned char *)""), input.size);
         char *tree = source ? vk_ai_code_tree(bytecode.data, bytecode.size, source, message, sizeof(message)) : NULL;
         free(source); free(input.data); free(bytecode.data);
         if (!tree) { fprintf(stderr, "%s\n", message[0] ? message : "Out of memory."); return 1; }

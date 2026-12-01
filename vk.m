@@ -3,6 +3,8 @@
 #include "portable/vkcrypto.h"
 #include "portable/vkai.h"
 #include "portable/vkpy.h"
+#include "portable/vkpackage.h"
+#include "portable/vklang.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,11 +17,42 @@ static int fail(NSString *message) {
 int main(int argc, const char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 1.9.1");
+            puts("Vektkove 2.0.0");
             return 0;
         }
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 1.9.1\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\n.vebr files use authenticated encryption; keep the separate key file private and backed up. transpile-python converts the documented Python subset to Vektkove source; it does not run arbitrary Python or install pip packages.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            puts("Vektkove 2.0.0\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\nTranspilers support documented source subsets only; they do not execute arbitrary source or install packages. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            return 0;
+        }
+        if (argc == 4 && !strcmp(argv[1], "package")) {
+            NSString *sourcePath = [NSString stringWithUTF8String:argv[2]];
+            NSString *outputPath = [NSString stringWithUTF8String:argv[3]];
+            NSString *sourceExtension = sourcePath.pathExtension.lowercaseString;
+            if (![sourceExtension isEqualToString:@"vk"] && ![sourceExtension isEqualToString:@"vkb"])
+                return fail(@"Package input must be a .vk source or .vkb bytecode file.");
+            if (![outputPath.pathExtension.lowercaseString isEqualToString:@"zip"])
+                return fail(@"Package output must use the .zip extension.");
+            NSError *fileError = nil;
+            NSData *input = [NSData dataWithContentsOfFile:sourcePath options:0 error:&fileError];
+            if (!input) return fail(fileError.localizedDescription);
+            NSData *bytecode = nil;
+            NSString *compileError = nil;
+            if ([sourceExtension isEqualToString:@"vkb"]) {
+                if (input.length < 4 || memcmp(input.bytes, "VK01", 4))
+                    return fail(@"Invalid Vektkove bytecode.");
+                bytecode = input;
+            } else {
+                NSString *source = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
+                if (!source || (input.length && memchr(input.bytes, '\0', input.length)))
+                    return fail(@"Source must be UTF-8 text without NUL characters.");
+                bytecode = [VKEngine compile:source sourcePath:sourcePath error:&compileError];
+                if (!bytecode) return fail(compileError ?: @"Could not compile package source.");
+            }
+            char message[512] = {0};
+            if (!vk_package_create(bytecode.bytes, bytecode.length, sourcePath.fileSystemRepresentation,
+                        argv[0], "vk", outputPath.fileSystemRepresentation, message, sizeof(message)))
+                return fail([NSString stringWithUTF8String:message] ?: @"Could not create ZIP package.");
+            printf("Created %s\n", outputPath.UTF8String);
             return 0;
         }
         if (argc == 3 && !strcmp(argv[1], "keygen")) {
@@ -57,7 +90,10 @@ int main(int argc, const char *argv[]) {
             for (NSUInteger index = 0; index < [VKEngine keywordCount]; index++) printf("%s\n", [VKEngine keywordAtIndex:index].UTF8String);
             return 0;
         }
-        if (argc >= 3 && argc <= 4 && !strcmp(argv[1], "transpile-python")) {
+        if (argc >= 3 && argc <= 4 &&
+            (!strcmp(argv[1], "transpile-python") || !strcmp(argv[1], "transpile-c") ||
+             !strcmp(argv[1], "transpile-cpp") || !strcmp(argv[1], "transpile-java") ||
+             !strcmp(argv[1], "transpile-lua"))) {
             NSString *sourcePath = [NSString stringWithUTF8String:argv[2]];
             NSError *fileError = nil;
             NSData *sourceData = [NSData dataWithContentsOfFile:sourcePath options:0 error:&fileError];
@@ -68,8 +104,17 @@ int main(int argc, const char *argv[]) {
             char message[512] = {0};
             char *generated = NULL;
             size_t generatedLength = 0;
-            if (!vkpy_transpile(sourceData.bytes, sourceData.length, &generated, &generatedLength, message, sizeof(message)))
-                return fail([NSString stringWithUTF8String:message] ?: @"Python translation failed.");
+            const char *language = !strcmp(argv[1], "transpile-c") ? "c" :
+                    !strcmp(argv[1], "transpile-cpp") ? "cpp" :
+                    !strcmp(argv[1], "transpile-java") ? "java" :
+                    !strcmp(argv[1], "transpile-lua") ? "lua" : NULL;
+            int translated = language ?
+                    vklang_transpile(language, sourceData.bytes, sourceData.length,
+                            &generated, &generatedLength, message, sizeof(message)) :
+                    vkpy_transpile(sourceData.bytes, sourceData.length,
+                            &generated, &generatedLength, message, sizeof(message));
+            if (!translated)
+                return fail([NSString stringWithUTF8String:message] ?: @"Source translation failed.");
             NSString *generatedSource = [[NSString alloc] initWithBytes:generated length:generatedLength encoding:NSUTF8StringEncoding];
             if (!generatedSource) { free(generated); return fail(@"Python translation produced invalid UTF-8."); }
             NSString *compileError = nil;
@@ -137,7 +182,7 @@ int main(int argc, const char *argv[]) {
         else {
             NSString *source = [[NSString alloc] initWithData:input encoding:NSUTF8StringEncoding];
             if (!source) return fail(@"Source must be UTF-8 text.");
-            bytecode = [VKEngine compile:source error:&error];
+            bytecode = [VKEngine compile:source sourcePath:path error:&error];
         }
         if ([action isEqualToString:@"score"]) { puts(bytecode ? "1" : "0"); return 0; }
         if (!bytecode) return fail(error);
