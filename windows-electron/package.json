@@ -1,0 +1,68 @@
+{
+  "name": "vektkove-windows",
+  "version": "2.1.2",
+  "private": true,
+  "description": "Vektkove Windows desktop editor built with Electron",
+  "main": "dist/main.cjs",
+  "scripts": {
+    "build": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.renderer.json && esbuild src/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/main.cjs && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && esbuild src/launcher-preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/launcher-preload.cjs && esbuild src/shared.ts --bundle --platform=node --format=cjs --outfile=dist/shared.cjs && esbuild src/renderer.ts --bundle --platform=browser --target=chrome130 --outfile=dist/renderer.js && esbuild src/launcher.ts --bundle --platform=browser --target=chrome130 --outfile=dist/launcher.js",
+    "test": "npm run build && node --test tests/*.test.cjs",
+    "test:electron": "npm run build && electron tests/electron-smoke.cjs",
+    "prepare-runtime": "sh scripts/prepare-runtime.sh",
+    "package:win:x64": "npm run build && npm run prepare-runtime && electron-builder --win zip --x64 && node scripts/create-amd64-alias.cjs",
+    "package:win:arm64": "npm run build && npm run prepare-runtime && electron-builder --win zip --arm64"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "electron": "^45.6.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2",
+    "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "minimatch@^9.0.0": "^11.0.10",
+    "minimatch@^10.0.0": "^11.0.10",
+    "tar": "^8.0.5"
+  },
+  "build": {
+    "appId": "com.vektkove.windows",
+    "productName": "Vektkove",
+    "asar": true,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "index.html",
+      "launcher.html",
+      "styles.css",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "runtime",
+        "to": "runtime"
+      },
+      {
+        "from": "../MANUAL.md",
+        "to": "MANUAL.md"
+      },
+      {
+        "from": "../LICENSE",
+        "to": "LICENSE"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ]
+    },
+    "artifactName": "vektkove-${version}-windows-${arch}-electron.${ext}"
+  }
+}

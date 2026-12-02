@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'none';"
+    >
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vektkove</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">V</span>
+        <div>
+          <strong>VEKTKOVE</strong>
+          <span id="app-version">CODE STUDIO</span>
+        </div>
+      </div>
+      <div class="toolbar" role="toolbar" aria-label="Project actions">
+        <button id="new-file" title="New source file">New</button>
+        <button id="open-file" title="Open a .vk file">Open</button>
+        <button id="open-project" title="Open a project folder">Open Folder</button>
+        <button id="save-file" title="Save (Ctrl+S)">Save</button>
+        <span class="toolbar-separator"></span>
+        <button id="compile-code">Compile</button>
+        <button id="test-code" class="primary">Test Code</button>
+        <button id="open-launcher">Launcher</button>
+        <button id="stop-code" disabled>Stop</button>
+        <label class="emulate-option">
+          <input id="emulate-ui" type="checkbox" checked>
+          <span>Show UI</span>
+        </label>
+        <span class="toolbar-separator"></span>
+        <button id="open-maker">UI Maker</button>
+        <button id="open-3d">3D Editor</button>
+        <button id="open-ai">AI Code</button>
+      </div>
+      <div class="text-size" aria-label="Editor text size">
+        <button id="text-smaller" title="Decrease text size">A-</button>
+        <button id="text-larger" title="Increase text size">A+</button>
+      </div>
+    </header>
+
+    <div class="app-layout">
+      <aside class="sidebar">
+        <div class="section-heading">
+          <span>EXPLORER</span>
+          <div class="explorer-actions">
+            <button id="new-project-file" title="Create source file">+ File</button>
+            <button id="new-project-folder" title="Create folder">+ Folder</button>
+            <button id="refresh-project" title="Refresh project">↻</button>
+          </div>
+        </div>
+        <div id="project-name" class="project-name">No project folder open</div>
+        <nav id="file-tree" class="file-tree" aria-label="Project files"></nav>
+      </aside>
+
+      <main class="workspace">
+        <div class="workspace-tabs" role="tablist">
+          <button id="editor-tab" class="workspace-tab active" role="tab" aria-selected="true">Editor</button>
+          <button id="manual-tab" class="workspace-tab" role="tab" aria-selected="false">Manual</button>
+          <span id="source-name" class="source-name">SOURCE / UNTITLED</span>
+          <span id="line-status" class="line-status">Line 1 / 1</span>
+        </div>
+
+        <dialog id="create-item-dialog" class="modal ai-modal">
+          <form method="dialog">
+            <div class="modal-heading">
+              <h2 id="create-item-title">New file</h2>
+            </div>
+            <label for="create-item-name">Name</label>
+            <input id="create-item-name" required maxlength="120">
+            <div class="modal-actions">
+              <button value="cancel" formnovalidate>Cancel</button>
+              <button value="create" class="primary">Create</button>
+            </div>
+          </form>
+        </dialog>
+
+        <section id="editor-panel" class="editor-panel" role="tabpanel">
+          <div class="editor-frame">
+            <pre id="line-numbers" class="line-numbers" aria-hidden="true">1</pre>
+            <textarea
+              id="source-editor"
+              aria-label="Vektkove source code"
+              spellcheck="false"
+              autocapitalize="off"
+              autocomplete="off"
+              autocorrect="off"
+            ></textarea>
+          </div>
+        </section>
+
+        <section id="manual-panel" class="manual-panel" role="tabpanel" hidden>
+          <div class="manual-toolbar">
+            <label for="manual-search">Search the Vektkove manual</label>
+            <input id="manual-search" type="search" placeholder="Search instructions, examples, topics">
+          </div>
+          <pre id="manual-content" class="manual-content">Select Manual to load the Vektkove reference.</pre>
+        </section>
+
+        <section class="output-panel" aria-label="Program output">
+          <div class="output-heading">
+            <span>OUTPUT</span>
+            <span id="status-message" role="status">Ready. Open a project folder or write a .vk program.</span>
+            <button id="clear-output" title="Clear output">Clear</button>
+          </div>
+          <pre id="program-output" class="program-output"></pre>
+        </section>
+      </main>
+    </div>
+
+    <dialog id="maker-dialog" class="modal maker-modal">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow">VISUAL DESIGNER</p>
+          <h2 id="maker-title">Vektkove UI Maker</h2>
+        </div>
+        <button id="maker-close" class="icon-button" aria-label="Close UI Maker">×</button>
+      </div>
+      <div class="maker-modes" role="tablist" aria-label="Designer mode">
+        <button id="maker-ui-mode" class="active" role="tab" aria-selected="true">2D Window</button>
+        <button id="maker-3d-mode" role="tab" aria-selected="false">3D Scene</button>
+      </div>
+      <div class="maker-settings">
+        <label>Window title<input id="maker-window-title" value="My Vektkove App"></label>
+        <label>Width<input id="maker-width" type="number" min="1" value="480"></label>
+        <label>Height<input id="maker-height" type="number" min="1" value="300"></label>
+      </div>
+      <section id="maker-ui-panel" class="maker-panel">
+        <div class="maker-section-heading">
+          <h3>Window controls</h3>
+          <div>
+            <button id="add-label">+ Label</button>
+            <button id="add-input">+ Input</button>
+            <button id="add-button">+ Button</button>
+          </div>
+        </div>
+        <div class="designer-options">
+          <label>Starter layout <select id="designer-template"><option value="">Choose a layout</option></select></label>
+          <label><input id="designer-snap" type="checkbox" checked> Snap to grid</label>
+          <label>Grid spacing <input id="designer-grid" type="number" min="4" max="40" step="4" value="8"></label>
+        </div>
+        <div class="designer-scroll">
+          <div id="designer-canvas" class="designer-canvas" aria-label="UI layout canvas"></div>
+        </div>
+        <p class="designer-help">Drag a control to move it; drag its lower-right corner to resize.</p>
+        <div id="maker-controls" class="maker-items"></div>
+      </section>
+      <section id="maker-3d-panel" class="maker-panel" hidden>
+        <div class="maker-settings camera-settings">
+          <label>Camera X<input id="camera-x" type="number" value="0" step="0.5"></label>
+          <label>Camera Y<input id="camera-y" type="number" value="0" step="0.5"></label>
+          <label>Camera Z<input id="camera-z" type="number" value="12" step="0.5"></label>
+          <label>Gravity X<input id="gravity-x" type="number" value="0" step="0.5"></label>
+          <label>Gravity Y<input id="gravity-y" type="number" value="0" step="0.5"></label>
+          <label>Gravity Z<input id="gravity-z" type="number" value="0" step="0.5"></label>
+        </div>
+        <div class="maker-section-heading">
+          <h3>Scene objects</h3>
+          <div>
+            <button id="add-box">+ Box</button>
+            <button id="add-sphere">+ Sphere</button>
+            <button id="add-cylinder">+ Cylinder</button>
+            <button id="add-cone">+ Cone</button>
+            <button id="add-torus">+ Torus</button>
+            <button id="add-plane">+ Plane</button>
+            <button id="import-model">Import OBJ</button>
+          </div>
+        </div>
+        <div id="maker-objects" class="maker-items"></div>
+      </section>
+      <div class="source-preview">
+        <div class="maker-section-heading"><h3>Generated source</h3></div>
+        <pre id="maker-source"></pre>
+      </div>
+      <p id="maker-error" class="inline-error" aria-live="polite"></p>
+      <div class="modal-actions">
+        <button id="maker-preview">Preview</button>
+        <button id="maker-apply" class="primary">Use in Editor</button>
+      </div>
+    </dialog>
+
+    <dialog id="ai-dialog" class="modal ai-modal">
+      <div class="modal-heading">
+        <div>
+          <p class="eyebrow">CODE GENERATION</p>
+          <h2>Generate Vektkove Code</h2>
+        </div>
+        <button id="ai-close" class="icon-button" aria-label="Close AI Code">×</button>
+      </div>
+      <label>Provider
+        <select id="ai-provider">
+          <option value="openai">OpenAI</option>
+          <option value="ollama">Ollama (local)</option>
+        </select>
+      </label>
+      <label>Model<input id="ai-model" value="gpt-4o-mini"></label>
+      <label id="ai-key-label">API key<input id="ai-key" type="password" autocomplete="off" placeholder="Used for this request only"></label>
+      <label>Describe the program<textarea id="ai-request" rows="3" maxlength="4000" placeholder="What should your Vektkove program do?"></textarea></label>
+      <div id="ai-review" class="ai-review" hidden>
+        <p id="ai-validation"></p>
+        <pre id="ai-source"></pre>
+      </div>
+      <p id="ai-error" class="inline-error" aria-live="polite"></p>
+      <div class="modal-actions">
+        <button id="ai-generate" class="primary">Generate</button>
+        <button id="ai-use" disabled>Replace Editor</button>
+      </div>
+    </dialog>
+
+    <script src="dist/renderer.js"></script>
+  </body>
+</html>

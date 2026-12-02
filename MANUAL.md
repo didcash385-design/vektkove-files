@@ -630,6 +630,6 @@ VKLINK/2 uses Argon2id and authenticated XChaCha20-Poly1305 secret streams; it i
 
 ## Platforms and Building
 
-The native editor, launcher, UI Maker, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. Linux and Windows use the portable runner, a separate implementation with fewer instructions. Windows SDL3 bundles support live 2D/3D scenes; the Linux SDL3 emulator is not included or validated in 2.1.1.
+The Objective-C native editor, launcher, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. An Electron editor for Windows is in development and has not been released. Its compile and run actions use the portable Windows runner, which implements fewer instructions than the native engine. Windows SDL3 bundles support live 2D/3D scenes; Linux emulator support is not validated.
 
 Install Apple Command Line Tools, then run `make` to build the native apps and command-line programs. Run `make test` for the interpreter, native UI and launcher self-tests, command-line checks, and chat tests. The portable differential and fuzz checks are available with `make portable-test`. Cross-build the Linux and Windows runners with Zig using `ZIG=/path/to/zig portable/build-portable.sh`; outputs go to `dist/`.

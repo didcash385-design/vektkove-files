@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; object-src 'none'; base-uri 'none'">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Vektkove Launcher</title>
+    <link rel="stylesheet" href="styles.css">
+  </head>
+  <body class="launcher-body">
+    <header class="launcher-header">
+      <div class="brand">
+        <span class="brand-mark" aria-hidden="true">V</span>
+        <div><strong>VEKTKOVE</strong><span>LAUNCHER</span></div>
+      </div>
+      <button id="launcher-open">Open .vk</button>
+      <button id="launcher-run" class="primary" disabled>Test Code</button>
+      <button id="launcher-stop" disabled>Stop</button>
+      <label class="emulate-option"><input id="launcher-emulate" type="checkbox" checked> Show UI</label>
+    </header>
+    <main class="launcher-main">
+      <div id="launcher-file" class="project-name">Open a .vk file to test it.</div>
+      <p id="launcher-status" role="status">Ready.</p>
+      <pre id="launcher-output" class="program-output" aria-label="Program output"></pre>
+    </main>
+    <script src="dist/launcher.js"></script>
+  </body>
+</html>

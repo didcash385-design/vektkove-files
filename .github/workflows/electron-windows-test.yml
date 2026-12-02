@@ -1,0 +1,61 @@
+name: Windows Electron tests
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - electron-windows-2.1.2
+    paths:
+      - 'windows-electron/**'
+      - '.github/workflows/electron-windows-test.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: windows-electron/package-lock.json
+      - name: Download verified 2.1.1 runners
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $runtimes = Join-Path $env:RUNNER_TEMP 'emulators'
+          $checksums = @{
+            x64 = '1f4d02cbb30c0ee0c4704900deda96fc8fb994575f72e5a7b3675b6faa3ef7d2'
+            arm64 = 'e0cdbc33da613f9f42230d9b005f8e6923341e0f6d6727675f43994402caca23'
+          }
+          foreach ($architecture in @('x64', 'arm64')) {
+            $archive = Join-Path $env:RUNNER_TEMP "emulator-$architecture.zip"
+            $destination = Join-Path $runtimes "windows-$architecture"
+            Invoke-WebRequest "https://github.com/didcash385-design/vektkove-files/releases/download/v2.1.1/vektkove-emulator-2.1.1-windows-$architecture.zip" -OutFile $archive
+            if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $checksums[$architecture]) {
+              throw "Invalid checksum for the $architecture emulator."
+            }
+            Expand-Archive $archive -DestinationPath $destination
+          }
+          "VEKTKOVE_EMULATOR_DIR=$runtimes" >> $env:GITHUB_ENV
+      - name: Install and test
+        working-directory: windows-electron
+        shell: bash
+        run: |
+          set -eu
+          npm ci
+          npm test
+          npm run prepare-runtime
+          npm run test:electron

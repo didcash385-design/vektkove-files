@@ -1,0 +1,50 @@
+# Vektkove Windows desktop app
+
+This unreleased Electron app is Windows-only and targets Vektkove 2.1.2. It
+provides a project explorer, source editor, compile and run actions, searchable
+manual, UI Maker, 3D scene builder, and optional OpenAI/Ollama code generation.
+UI programs run with the bundled SDL3 emulator; keep the application folder
+together so its matching `vk.exe` and `SDL3.dll` remain available.
+
+The intended app archive is architecture-specific (AMD64/x64 or ARM64). It contains
+both runner architectures, while Electron selects the runtime matching the
+installed app architecture. The prototype currently uses the 2.1.1 portable
+runner, not a 2.1.2 runner. Its UI Maker and 3D editor implement only a subset
+of the macOS designer's features, and the SDL emulator does not support all
+native UI effects. It is not yet a full-parity replacement for the Mac apps.
+The 2D designer supports drag, resize, grid snapping, IDs, bindings, colors,
+and duplication, along with form starter layouts. The 3D designer supports
+six primitive shapes, OBJ model import, camera, gravity, object IDs, physics,
+velocity, and spin. Imported OBJ paths must remain accessible when the program
+runs; OBJ materials and textures are not loaded. The separate launcher can
+test the current unsaved editor contents or open a `.vk` file independently.
+Sound import and game starter layouts remain unavailable.
+
+## Build and test
+
+From this directory, install Node.js 22.12 or newer and run:
+
+```sh
+npm ci
+npm test
+npm run test:electron
+npm run package:win:x64
+npm run package:win:arm64
+```
+
+Packaging expects SDL3-enabled Vektkove runners and their `SDL3.dll` files in
+the repository's `dist/emulator/windows-x64` and
+`dist/emulator/windows-arm64` folders. The `prepare-runtime` script checks that
+the executables are version 2.1.1 and that both the executable and DLL match
+the expected architecture; it copies the required runtime files and licenses
+into this app's ignored staging folder. To use
+different build outputs, set `VEKTKOVE_EMULATOR_DIR` to their parent folder.
+
+To build the runners from source, follow
+[`../portable/EMULATOR.md`](../portable/EMULATOR.md) for each Windows
+architecture and use `ZIG` and `SDL3_PREFIX` for the matching SDL3 SDK. The
+build process needs SDL3 headers/import libraries and the matching DLLs.
+
+The main process owns filesystem dialogs, project validation, and child
+processes. The renderer has no Node.js integration; `preload.ts` exposes only
+the typed operations needed by the editor.
