@@ -22,6 +22,11 @@ runs; OBJ materials and textures are not loaded. The separate launcher can
 test the current unsaved editor contents or open a `.vk` file independently.
 Sound import and game starter layouts remain unavailable.
 
+To run `.vk` files by double-clicking them, run `Set-VektkoveDefault.ps1` beside
+`Vektkove.exe` (right-click, Run with PowerShell). It registers the app for the
+current user only. Opening a `.vk` path (`Vektkove.exe program.vk`) runs it in
+the launcher; opening the app without a path starts the editor.
+
 ## Build and test
 
 From this directory, install Node.js 22.12 or newer and run:

@@ -402,7 +402,7 @@ function registerLauncherHandlers(): void {
   });
 }
 
-function openLauncher(source: string | null, directory: string, fileName: string | null, emulate: boolean): void {
+function openLauncher(source: string | null, directory: string, fileName: string | null, emulate: boolean): LauncherSession {
   const window = new BrowserWindow({
     width: 720,
     height: 480,
@@ -430,6 +430,22 @@ function openLauncher(source: string | null, directory: string, fileName: string
     launcherSessions.delete(senderId);
   });
   void window.loadFile(path.join(app.getAppPath(), "launcher.html"));
+  return session;
+}
+
+async function openLauncherForFile(candidate: string): Promise<void> {
+  const file = path.resolve(candidate);
+  const details = await fs.stat(file);
+  if (!details.isFile() || details.size > MAX_SOURCE_BYTES) {
+    throw new Error("Choose a regular source file no larger than 2 MB.");
+  }
+  const session = openLauncher(await fs.readFile(file, "utf8"), path.dirname(file), path.basename(file), true);
+  session.autoRun = true;
+}
+
+function requestedSourceFile(): string | null {
+  const args = process.argv.slice(app.isPackaged ? 1 : 2);
+  return args.find((arg) => !arg.startsWith("-") && arg.toLowerCase().endsWith(".vk")) ?? null;
 }
 
 async function withTemporarySource<T>(
@@ -734,6 +750,14 @@ Menu.setApplicationMenu(null);
 app.whenReady().then(() => {
   registerHandlers();
   registerLauncherHandlers();
+  const requested = requestedSourceFile();
+  if (requested) {
+    openLauncherForFile(requested).catch((error: unknown) => {
+      dialog.showErrorBox("Vektkove", error instanceof Error ? error.message : String(error));
+      app.quit();
+    });
+    return;
+  }
   createWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

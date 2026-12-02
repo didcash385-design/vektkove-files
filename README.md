@@ -1,6 +1,6 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 2.1.1
+# Vektkove 2.1.2
 
 Vektkove is a custom programming language with a native Mac editor and a Windows Electron desktop editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
@@ -9,6 +9,8 @@ Vektkove is a custom programming language with a native Mac editor and a Windows
 The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux provide the portable command-line runner. A Windows Electron editor is in development; it has not been released. Windows SDL3 emulator bundles support live 2D and 3D scenes; Linux emulator support is not validated.
 
 Download a 2.1.1 archive for your operating system and CPU from the [2.1.1 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v2.1.1). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
+
+**2.1.2** adds a Windows desktop app (Electron editor, launcher, UI Maker and 3D scene builder for x64/AMD64 and ARM64) and fixes the macOS editor not finding `VektkoveLauncher.app`. The macOS apps are in `vektkove-2.1.2-macos-*.tar.gz`; the Windows app is in `vektkove-2.1.2-windows-*-electron.zip` (use `amd64` or `x64` for 64-bit Intel/AMD PCs, `arm64` for ARM). The Windows app bundles the 2.1.1 command-line runner and SDL3 emulator; it has no audio support or game starter layouts, and the emulator ignores control colors. The `vk` command-line packages are unchanged from 2.1.1. On Windows, run `Set-VektkoveDefault.ps1` to make double-clicked `.vk` files run in the launcher.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 

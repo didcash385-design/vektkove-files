@@ -38,6 +38,12 @@
       "styles.css",
       "package.json"
     ],
+    "extraFiles": [
+      {
+        "from": "scripts/Set-VektkoveDefault.ps1",
+        "to": "Set-VektkoveDefault.ps1"
+      }
+    ],
     "extraResources": [
       {
         "from": "runtime",
