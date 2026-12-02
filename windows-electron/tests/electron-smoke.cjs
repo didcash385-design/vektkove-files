@@ -28,6 +28,25 @@ app.whenReady().then(async () => {
     );
     const title = await editor.webContents.executeJavaScript("window.vektkove.version()");
     assert.equal(title, "2.1.2");
+    await editor.webContents.executeJavaScript("document.getElementById('open-maker').click()");
+    await waitFor(
+      () => editor.webContents.executeJavaScript("document.getElementById('maker-dialog').open"),
+      "UI Maker did not open."
+    );
+    await editor.webContents.executeJavaScript("document.getElementById('add-button').click()");
+    await waitFor(
+      () => editor.webContents.executeJavaScript("document.querySelectorAll('.designer-control').length === 1"),
+      "UI Maker did not add a button."
+    );
+    const design = await editor.webContents.executeJavaScript(`({
+      open: document.getElementById('maker-dialog').open,
+      controls: document.querySelectorAll('.designer-control').length,
+      source: document.getElementById('maker-source').textContent
+    })`);
+    assert.equal(design.open, true);
+    assert.equal(design.controls, 1);
+    assert.match(design.source, /ui_button "Button"/);
+    await editor.webContents.executeJavaScript("document.getElementById('maker-close').click()");
     const source = process.platform === "win32" ? 'out "launcher smoke"\nhalt\n' : null;
     await editor.webContents.executeJavaScript(
       `window.vektkove.openLauncher(${JSON.stringify(source)}, null, false)`
