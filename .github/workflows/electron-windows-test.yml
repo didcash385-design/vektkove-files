@@ -59,3 +59,28 @@ jobs:
           npm test
           npm run prepare-runtime
           npm run test:electron
+      - name: Build Windows archive
+        working-directory: windows-electron
+        shell: bash
+        run: npm run package:win:${{ matrix.arch }}
+      - name: Test packaged application startup
+        working-directory: windows-electron
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $directory = if ('${{ matrix.arch }}' -eq 'x64') { 'win-unpacked' } else { 'win-arm64-unpacked' }
+          $app = Join-Path $PWD "release/$directory/Vektkove.exe"
+          $archive = Join-Path $PWD "release/vektkove-2.1.2-windows-${{ matrix.arch }}-electron.zip"
+          if (!(Test-Path $app) -or !(Test-Path $archive)) { throw 'Packaged executable or archive missing.' }
+          $process = Start-Process -FilePath $app -PassThru
+          try {
+            Start-Sleep -Seconds 8
+            $process.Refresh()
+            if ($process.HasExited) { throw "Packaged app exited early: $($process.ExitCode)" }
+          } finally {
+            $process.Refresh()
+            if (!$process.HasExited) {
+              if (!$process.CloseMainWindow()) { Stop-Process -Id $process.Id }
+              else { $process.WaitForExit(10000) | Out-Null; if (!$process.HasExited) { Stop-Process -Id $process.Id } }
+            }
+          }
