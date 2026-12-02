@@ -1,19 +1,19 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 2.0.0
+# Vektkove 2.1.0
 
 Vektkove is a custom programming language and native Mac editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
 ## Versioned Files
 
-The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux distributions provide the terminal runner only. The graphical editor, UI Maker, and both 3D renderers require macOS.
+The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux provide the portable command-line runner. Windows also has SDL3 emulator bundles; the 2.1.0 release does not include a Linux SDL3 emulator bundle, and Linux emulator support is not validated.
 
-Download a 2.0.0 archive for your operating system and CPU from the [2.0.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v2.0.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
+Download a 2.1.0 archive for your operating system and CPU from the [2.1.0 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v2.1.0). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 
 ```sh
-tar -xzf vektkove-2.0.0-linux-x64.tar.gz
+tar -xzf vektkove-2.1.0-linux-x64.tar.gz
 ./vk --version
 ./vk run examples/hello.vk
 ```
@@ -43,11 +43,11 @@ out $total
 halt
 ```
 
-`./vk run examples/hello.vk` runs source in Terminal. `./vk compile examples/hello.vk hello.vkb` produces bytecode, and `./vk run hello.vkb` runs it. For encrypted bytecode, use `./vk keygen program.key`, `./vk compile examples/hello.vk program.vebr --key-file program.key`, then `./vk run program.vebr --key-file program.key`. Keep the separate 32-byte key file private and backed up; the CLI refuses to overwrite an existing key. `.vebr` encryption is authenticated, but anyone with access to the key can run the program, and the macOS editor/launcher do not open `.vebr` files. Use `./vk --help` for terminal commands. UI instructions require the native app; the command-line runner validates them but cannot display windows or 3D scenes. UI programs must start with `import ui` before their first UI instruction. The fixed `terminal_run` utilities support only `help`, `date`, and `pwd`; `terminal_echo` prints text without invoking a shell or launching external processes. `cite author title year url` formats a supplied author-date citation without looking up sources. `./vk keywords` lists command spellings.
+`./vk run examples/hello.vk` runs source in Terminal. `./vk compile examples/hello.vk hello.vkb` produces bytecode, and `./vk run hello.vkb` runs it. For encrypted bytecode, use `./vk keygen program.key`, `./vk compile examples/hello.vk program.vebr --key-file program.key`, then `./vk run program.vebr --key-file program.key`. Keep the separate 32-byte key file private and backed up; the CLI refuses to overwrite an existing key. `.vebr` encryption is authenticated, but anyone with access to the key can run the program, and the macOS editor/launcher do not open `.vebr` files. Use `./vk --help` for terminal commands. The portable runner can display a limited UI subset with `vkport run program.vk --emulate` when built with SDL3; see [portable/EMULATOR.md](portable/EMULATOR.md) for its scope and build steps. UI programs must start with `import ui` before their first UI instruction. The fixed `terminal_run` utilities support only `help`, `date`, and `pwd`; `terminal_echo` prints text without invoking a shell or launching external processes. `cite author title year url` formats a supplied author-date citation without looking up sources. `./vk keywords` lists command spellings.
 
 Use the ordinary arithmetic instructions with a variable and numeric operand, for example `set total 1e300`, `add total 1e300`, or `divide total 2`. The runtime uses finite double-precision numbers, so operations that overflow to infinity report an error.
 
-Reusable functions support positional parameters, local variables, recursion, and returned values. `./vk transpile-python examples/python_subset.py example.vk` translates the documented Python subset to inspectable Vektkove source; `vkport` provides the same translator. It supports functions, arithmetic, `if`/`else`, `while`, lists, dictionaries, and a few common built-ins, but it does not run arbitrary Python or translate/install general PyPI packages. Unsupported syntax is reported with its source line; see [MANUAL.md](MANUAL.md#python-subset-translator) for the exact limits.
+Reusable functions support positional parameters, local variables, recursion, and returned values. `./vk transpile-python examples/python_subset.py example.vk` translates the documented Python subset to inspectable Vektkove source; `vkport` provides the same translator. The 2.1 development source adds `vk run-python script.py [arguments ...]` for full CPython semantics; missing imports and a project `requirements.txt` are offered for installation into an isolated per-project environment after confirmation. The translator itself remains a limited subset; see [MANUAL.md](MANUAL.md#python-subset-translator) for its exact limits.
 
 ## Instructions
 
@@ -102,9 +102,10 @@ Use `vk formats` to list the supported codecs. `vk encode base64 input.txt outpu
 | Platform | What is provided | Status |
 | --- | --- | --- |
 | macOS Intel (x86_64) and Apple Silicon (arm64) | Editor, launcher, UI Maker, manual, `vk` command line | Universal binaries. Tested on an Intel Mac; the arm64 slice builds but was not run. |
-| Linux x64, Linux aarch64, Windows x64, Windows ARM64 | `vk` / `vk.exe` command-line compiler and runner only | Cross-compiled with Zig; see the release workflow for Windows smoke-test results. |
+| Linux x64 and aarch64 | `vk` command-line compiler and runner | SDL3 emulator bundles are not included in 2.1.0; Linux emulator builds are not validated. |
+| Windows x64 and ARM64 | `vk.exe` command-line compiler and runner; SDL3 emulator bundles | The emulator supports 2D and 3D live scenes; see [portable/EMULATOR.md](portable/EMULATOR.md). |
 
-The Linux and Windows programs are built from `portable/vkport.c`, a separate C implementation of the compiler and runner. It supports reusable functions, collections, and the same documented Python-subset translator, but does not include the graphical editor, launcher, or UI Maker, which use macOS-only AppKit. UI instructions are checked but cannot display windows there. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, `vk transpile-python program.py`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
+The Linux and Windows programs are built from `portable/vkport.c`, a separate C implementation of the compiler and runner. Windows SDL3 bundles support game-frame callbacks, physics, collisions, 3D primitives and OBJ meshes, camera and light setup, and voxel editing. They do not include the graphical editor or UI Maker. The Linux SDL3 emulator is not included or validated for this release. See [portable/EMULATOR.md](portable/EMULATOR.md) for build dependencies and remaining limitations. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, `vk transpile-python program.py`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
 
 ## VKLINK Chat
 

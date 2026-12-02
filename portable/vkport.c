@@ -1,6 +1,6 @@
-/* Portable Vektkove compiler and bytecode runner (validates but does not render UI).
+/* Portable Vektkove compiler and bytecode runner (optional SDL3 UI rendering).
  * Compiles .vk source to VK01 bytecode identical to the macOS engine and runs it.
- * Usage: vkport run file.vk|file.vkb | compile file.vk out.vkb |
+ * Usage: vkport run file.vk|file.vkb [--emulate] | compile file.vk out.vkb |
  *        package file.vk|file.vkb out.zip | transpile-{python,c,cpp,java,lua} input [out.vk]
  */
 #ifndef _WIN32
@@ -26,9 +26,11 @@
 #include "vklang.h"
 #include "vkai.h"
 #include "vkpy.h"
+#include "vkpython.h"
+#include "vkemulator.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "2.0.0"
+#define VK_VERSION "2.1.0"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -924,6 +926,35 @@ static int assign(Variables *variables, const char *name, Value *value) {
     return 1;
 }
 
+static int update_frame_variables(Variables *variables, double delta_time,
+        const VkEmulatorCollision *collision, char *message, size_t size) {
+    const char *names[] = {"delta_time", "collision", "collision_count",
+            "collision_a", "collision_b", "collision_entered",
+            "collision_exited"};
+    const char *collision_a = collision->collision_a ?
+            collision->collision_a : "";
+    const char *collision_b = collision->collision_b ?
+            collision->collision_b : "";
+    Value values[] = {
+        {1, delta_time, NULL, 0, 0},
+        {1, (double)collision->collision, NULL, 0, 0},
+        {1, (double)collision->collision_count, NULL, 0, 0},
+        {0, 0, copy_text(collision_a, strlen(collision_a)), 0, 0},
+        {0, 0, copy_text(collision_b, strlen(collision_b)), 0, 0},
+        {1, (double)collision->collision_entered, NULL, 0, 0},
+        {1, (double)collision->collision_exited, NULL, 0, 0}
+    };
+    int assigned = 1;
+    for (size_t index = 0; index < sizeof(values) / sizeof(values[0]); index++) {
+        if ((index == 3 || index == 4) && !values[index].text) assigned = 0;
+        if (assigned && !assign(variables, names[index], &values[index]))
+            assigned = 0;
+        value_clear(&values[index]);
+    }
+    if (!assigned) snprintf(message, size, "Could not update frame variables.");
+    return assigned;
+}
+
 static int recover_try_error(TryHandler *handlers, size_t *handler_count, size_t frame_depth,
         size_t scope_depth, Variables *variables, char *message, size_t message_size, size_t *index) {
     if (!*handler_count) return 0;
@@ -1566,10 +1597,15 @@ static int grow_ui_ids(char ***ids, int **types, int **callbacks, size_t *capaci
     return 1;
 }
 
-static int run_bytecode(const unsigned char *data, size_t length, Buffer *output, char *message, size_t size, size_t *ui_total) {
+static int run_bytecode(const unsigned char *data, size_t length, Buffer *output, char *message, size_t size, size_t *ui_total, int emulate_ui) {
     Instruction *code = NULL; size_t count = 0, ui_count = 0; int last_ui_op = 0;
     char **ui_ids = NULL; int *ui_id_types = NULL, *ui_id_callbacks = NULL; size_t ui_id_count = 0, ui_id_capacity = 0; int imported_ui = 0;
     int has_scene3d = 0, has_camera3d = 0, has_scene2d = 0, has_frame2d = 0, has_frame3d = 0, has_gravity2d = 0, has_gravity3d = 0;
+    size_t frame_callback_start = SIZE_MAX, frame_callback_end = SIZE_MAX;
+    size_t active_halt_index = SIZE_MAX, frame_callback_steps = 0;
+    int frame_callback_dimension = 0, frame_callback_running = 0;
+    float scene2d_x = 0, scene2d_y = 0;
+    double current_frame_delta_time = 0;
     int script_role = 0;
     VkSocket network_socket = VK_INVALID_SOCKET;
     VkSocket network_clients[16]; size_t network_client_count = 0;
@@ -1732,6 +1768,8 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         }
     }
     Variables variables = {NULL, 0};
+    VkEmulator emulator;
+    vk_emulator_init(&emulator);
     Variables *scope_stack = NULL; size_t scope_depth = 0, scope_capacity = 0;
     FunctionFrame *frames = NULL; size_t frame_count = 0, frame_capacity = 0;
     TryHandler *try_handlers = NULL; size_t try_handler_count = 0, try_handler_capacity = 0;
@@ -1741,6 +1779,10 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
     for (size_t index = 0; index < count; index++) {
         Instruction *ins = &code[index];
         int op = ins->opcode;
+        if (frame_callback_running && ++frame_callback_steps > 100000) {
+            snprintf(message, size, "Frame callback exceeded the 100000-instruction limit.");
+            goto done;
+        }
         if (op == OP_FUNCTION) {
             size_t function = 0;
             while (function < function_count && functions[function].start != index) function++;
@@ -1911,6 +1953,10 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
         }
         int is_ui = (op >= OP_WINDOW && op <= OP_UIINPUT) || (op >= OP_UICOLOR && op <= OP_UIAUTOTURN) || op == OP_UIID || op == OP_UIBIND || op == OP_UIONCLICK || (op >= OP_UISCENE3D && op <= OP_UISPIN3D) || (op >= OP_UISCENE2D && op <= OP_UIKEYMOVE2D) || (op >= OP_UIPHYSICS2D && op <= OP_UIMESH3D) || (op >= OP_UIKEYMOVE3D && op <= OP_UIANIMATE3D);
         if (is_ui && !imported_ui) { snprintf(message, size, "Add 'import ui' before using UI instructions."); goto done; }
+        if (is_ui && emulate_ui && !vk_emulator_available()) {
+            snprintf(message, size, "This build does not include the SDL3 UI emulator.");
+            goto done;
+        }
         if (op == OP_SERVERSCRIPT || op == OP_LOCALSCRIPT) {
             if (script_role || index != 0) { snprintf(message, size, "Declare one script role as the first instruction."); goto done; }
             script_role = op;
@@ -2058,6 +2104,109 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 variables = scope_stack[--scope_depth];
                 memset(&scope_stack[scope_depth], 0, sizeof(*scope_stack));
             }
+            if (emulate_ui && ui_count) {
+                active_halt_index = index;
+                for (size_t widget = 0; widget < emulator.widget_count; widget++) {
+                    VkEmulatorWidget *element = &emulator.widgets[widget];
+                    Variable *bound = element->binding ? find_variable(&variables, element->binding) : NULL;
+                    if (bound) {
+                        char *text = value_text(&bound->value);
+                        int updated = text && vk_emulator_set_value(&emulator, element->id, text);
+                        free(text);
+                        if (!updated) goto done;
+                    }
+                }
+                VkEmulatorEvent event = {0};
+                if (!vk_emulator_wait(&emulator, &event, message, size)) goto done;
+                if (event.frame_tick) {
+                    if (has_scene2d) {
+                        VkEmulatorCollision collision = {0};
+                        current_frame_delta_time = event.delta_time;
+                        if (!vk_emulator_step_2d(&emulator, event.delta_time,
+                                &collision)) {
+                            snprintf(message, size, "Could not update the 2D game scene.");
+                            goto done;
+                        }
+                        if (frame_callback_dimension == 2 &&
+                                !update_frame_variables(&variables,
+                                event.delta_time, &collision, message, size))
+                            goto done;
+                    }
+                    if (has_scene3d) {
+                        VkEmulatorCollision collision = {0};
+                        current_frame_delta_time = event.delta_time;
+                        if (!vk_emulator_step_3d(&emulator, event.delta_time,
+                                &collision)) {
+                            snprintf(message, size, "Could not update the 3D game scene.");
+                            goto done;
+                        }
+                        if (frame_callback_dimension == 3 &&
+                                !update_frame_variables(&variables,
+                                event.delta_time, &collision, message, size))
+                            goto done;
+                    }
+                    if (frame_callback_start != SIZE_MAX) {
+                        frame_callback_running = 1;
+                        frame_callback_steps = 0;
+                        index = frame_callback_start - 1;
+                        continue;
+                    }
+                    index = active_halt_index - 1;
+                    continue;
+                }
+                if (event.key[0]) {
+                    index = active_halt_index - 1;
+                    continue;
+                }
+                if (!event.closed && event.button_id) {
+                    VkEmulatorWidget *button = NULL;
+                    for (size_t widget = 0; widget < emulator.widget_count; widget++)
+                        if (emulator.widgets[widget].id && !strcmp(emulator.widgets[widget].id, event.button_id)) {
+                            button = &emulator.widgets[widget];
+                            break;
+                        }
+                    if (!button || !button->callback) {
+                        index = active_halt_index - 1;
+                        continue;
+                    }
+                    for (size_t widget = 0; widget < emulator.widget_count; widget++) {
+                        VkEmulatorWidget *element = &emulator.widgets[widget];
+                        if (!element->binding || element->kind != VK_EMULATOR_INPUT) continue;
+                        Value input = {0, 0, copy_text(element->value ? element->value : "",
+                                                     strlen(element->value ? element->value : "")), 0, 0};
+                        if (!input.text || !assign(&variables, element->binding, &input)) {
+                            value_clear(&input);
+                            goto done;
+                        }
+                    }
+                    Value button_id = {0, 0, copy_text(button->id, strlen(button->id)), 0, 0};
+                    Value button_text = {0, 0, copy_text(button->text, strlen(button->text)), 0, 0};
+                    if (!button_id.text || !button_text.text ||
+                            !assign(&variables, "event_button_id", &button_id) ||
+                            !assign(&variables, "event_button_text", &button_text)) {
+                        value_clear(&button_id);
+                        value_clear(&button_text);
+                        goto done;
+                    }
+                    size_t destination = (size_t)-1;
+                    for (size_t target = 0; target < count; target++)
+                        if (code[target].opcode == OP_LABEL &&
+                                !strcmp(code[target].operands[0], button->callback)) {
+                            destination = target;
+                            break;
+                        }
+                    if (destination == (size_t)-1) {
+                        snprintf(message, size, "Unknown callback label %s.", button->callback);
+                        goto done;
+                    }
+                    index = destination;
+                    continue;
+                }
+                if (!event.closed) {
+                    index = active_halt_index - 1;
+                    continue;
+                }
+            }
             break;
         }
         if (op == OP_LABEL) continue;
@@ -2083,7 +2232,22 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (!grow_ui_ids(&ui_ids, &ui_id_types, &ui_id_callbacks, &ui_id_capacity, ui_id_count)) { value_clear(&identifier); goto done; }
                 ui_ids[ui_id_count] = identifier.text;
                 ui_id_types[ui_id_count] = last_ui_op;
-                ui_id_callbacks[ui_id_count++] = 0;
+                ui_id_callbacks[ui_id_count] = 0;
+                int is_3d_object =
+                        (last_ui_op >= OP_UIBOX3D &&
+                        last_ui_op <= OP_UIPLANE3D) ||
+                        last_ui_op == OP_UIMESH3D;
+                int assigned = !emulate_ui ||
+                        (is_3d_object ?
+                        vk_emulator_set_last_3d_id(&emulator, identifier.text) :
+                        vk_emulator_set_last_id(&emulator, identifier.text));
+                if (!assigned) {
+                    ui_ids[ui_id_count] = NULL;
+                    value_clear(&identifier);
+                    snprintf(message, size, "Could not assign the UI element id.");
+                    goto done;
+                }
+                ui_id_count++;
                 identifier.text = NULL;
                 last_ui_op = OP_UIID;
             } else if (op == OP_UIBIND) {
@@ -2093,6 +2257,10 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 while (id < ui_id_count && (!value_is_text(&identifier) || strcmp(ui_ids[id], identifier.text ? identifier.text : ""))) id++;
                 value_clear(&identifier);
                 if (id == ui_id_count || (ui_id_types[id] != OP_UILABEL && ui_id_types[id] != OP_UIINPUT) || !find_variable(&variables, ins->operands[1])) { snprintf(message, size, "ui_bind needs an existing label or input id and defined variable name."); goto done; }
+                if (emulate_ui && !vk_emulator_bind(&emulator, ui_ids[id], ins->operands[1])) {
+                    snprintf(message, size, "Could not bind the UI element to variable %s.", ins->operands[1]);
+                    goto done;
+                }
                 last_ui_op = OP_UIBIND;
             } else {
                 Value identifier = {0};
@@ -2106,6 +2274,10 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (ui_id_types[id] != OP_UIBUTTON) { snprintf(message, size, "ui_onclick requires a button id."); goto done; }
                 if (!label_found) { snprintf(message, size, "Unknown callback label %s.", ins->operands[1]); goto done; }
                 if (ui_id_callbacks[id]) { snprintf(message, size, "Button %s already has a callback.", ui_ids[id]); goto done; }
+                if (emulate_ui && !vk_emulator_set_callback(&emulator, ui_ids[id], ins->operands[1])) {
+                    snprintf(message, size, "Could not attach the UI callback.");
+                    goto done;
+                }
                 ui_id_callbacks[id] = 1;
                 last_ui_op = OP_UIONCLICK;
             }
@@ -2120,8 +2292,19 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 for (size_t k = 0; k < ins->count && good; k++) good = resolve(ins->operands[k], &variables, &parts[k], message, size);
                 for (size_t k = 0; k < 4 && good; k++) if (!parts[k].is_number || parts[k].number < 0 || parts[k].number > 10000) { snprintf(message, size, "3D viewport positions and sizes must be numbers from 0 to 10000."); good = 0; }
                 if (good && (parts[2].number < 1 || parts[3].number < 1)) { snprintf(message, size, "3D viewport dimensions must be positive."); good = 0; }
+                if (!good) {
+                    for (size_t k = 0; k < 4; k++) value_clear(&parts[k]);
+                    goto done;
+                }
+                int emulator_added = !emulate_ui || vk_emulator_add_widget(&emulator,
+                        VK_EMULATOR_SCENE3D, "3D scene", (float)parts[0].number,
+                        (float)parts[1].number, (float)parts[2].number,
+                        (float)parts[3].number, NULL);
                 for (size_t k = 0; k < 4; k++) value_clear(&parts[k]);
-                if (!good) goto done;
+                if (!emulator_added) {
+                    snprintf(message, size, "Could not create the 3D preview area.");
+                    goto done;
+                }
                 has_scene3d = 1;
             } else {
                 if (!has_scene3d) { snprintf(message, size, "Add ui_scene3d before 3D scene instructions."); goto done; }
@@ -2133,6 +2316,13 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     if (!good || id == ui_id_count || !((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D) || !duration.is_number || duration.number < 0.1 || duration.number > 3600) {
                         snprintf(message, size, "ui_spin3d needs a 3D object id and duration from 0.1 to 3600 seconds.");
                         value_clear(&identifier); value_clear(&duration); goto done;
+                    }
+                    if (emulate_ui && !vk_emulator_set_3d_spin(&emulator,
+                            identifier.text, (float)duration.number)) {
+                        snprintf(message, size, "Could not set 3D spin for %s.",
+                                identifier.text);
+                        value_clear(&identifier); value_clear(&duration);
+                        goto done;
                     }
                     value_clear(&identifier); value_clear(&duration);
                 } else {
@@ -2156,6 +2346,61 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                         for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid = 0;
                         if (!valid) { snprintf(message, size, "3D primitive color must use #RRGGBB."); good = 0; }
                     }
+                    if (good && emulate_ui && op >= OP_UIBOX3D &&
+                            op <= OP_UIPLANE3D) {
+                        VkEmulator3DPrimitive primitive =
+                                op == OP_UIBOX3D ? VK_EMULATOR_3D_BOX :
+                                op == OP_UISPHERE3D ? VK_EMULATOR_3D_SPHERE :
+                                op == OP_UICYLINDER3D ? VK_EMULATOR_3D_CYLINDER :
+                                op == OP_UICONE3D ? VK_EMULATOR_3D_CONE :
+                                op == OP_UITORUS3D ? VK_EMULATOR_3D_TORUS :
+                                VK_EMULATOR_3D_PLANE;
+                        float a = 0, b = 0, c = 0;
+                        if (op == OP_UIBOX3D) {
+                            a = (float)parts[3].number;
+                            b = (float)parts[4].number;
+                            c = (float)parts[5].number;
+                        } else if (op == OP_UISPHERE3D) {
+                            a = (float)parts[3].number;
+                        } else if (op == OP_UICYLINDER3D) {
+                            a = (float)parts[3].number;
+                            b = (float)parts[4].number;
+                        } else if (op == OP_UICONE3D) {
+                            a = (float)parts[3].number;
+                            b = (float)parts[4].number;
+                            c = (float)parts[5].number;
+                        } else if (op == OP_UITORUS3D) {
+                            a = (float)parts[3].number;
+                            b = (float)parts[4].number;
+                        } else {
+                            a = (float)parts[3].number;
+                            b = (float)parts[4].number;
+                        }
+                        if (!vk_emulator_add_3d_primitive(&emulator, NULL,
+                                primitive, (float)parts[0].number,
+                                (float)parts[1].number,
+                                (float)parts[2].number, a, b, c,
+                                parts[ins->count - 1].text)) {
+                            snprintf(message, size,
+                                    "Could not create the 3D primitive.");
+                            good = 0;
+                        }
+                    }
+                    if (good && emulate_ui && op == OP_UICAMERA3D &&
+                            !vk_emulator_set_3d_camera(&emulator,
+                            (float)parts[0].number, (float)parts[1].number,
+                            (float)parts[2].number)) {
+                        snprintf(message, size, "Could not set 3D camera.");
+                        good = 0;
+                    }
+                    if (good && emulate_ui && op == OP_UILIGHT3D &&
+                            !vk_emulator_add_3d_light(&emulator,
+                            (float)parts[0].number, (float)parts[1].number,
+                            (float)parts[2].number,
+                            (float)parts[3].number)) {
+                        snprintf(message, size, "Could not add 3D light.");
+                        good = 0;
+                    }
                     for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
                     if (!good) goto done;
                     if (op == OP_UICAMERA3D) has_camera3d = 1;
@@ -2174,8 +2419,21 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 for (size_t k = 0; k < 4 && good; k++) good = resolve(ins->operands[k], &variables, &parts[k], message, size);
                 for (size_t k = 0; k < 4 && good; k++) if (!parts[k].is_number || parts[k].number < 0 || parts[k].number > 10000) { snprintf(message, size, "2D viewport positions and sizes must be numbers from 0 to 10000."); good = 0; }
                 if (good && (parts[2].number < 1 || parts[3].number < 1)) { snprintf(message, size, "2D viewport dimensions must be positive."); good = 0; }
+                if (!good) {
+                    for (size_t k = 0; k < 4; k++) value_clear(&parts[k]);
+                    goto done;
+                }
+                scene2d_x = (float)parts[0].number;
+                scene2d_y = (float)parts[1].number;
+                int emulator_added = !emulate_ui || vk_emulator_add_widget(&emulator,
+                        VK_EMULATOR_SCENE2D, "", scene2d_x,
+                        (float)parts[1].number, (float)parts[2].number,
+                        (float)parts[3].number, "#E4EAF0");
                 for (size_t k = 0; k < 4; k++) value_clear(&parts[k]);
-                if (!good) goto done;
+                if (!emulator_added) {
+                    snprintf(message, size, "Could not create the 2D scene.");
+                    goto done;
+                }
                 has_scene2d = 1;
             } else {
                 if (!has_scene2d) { snprintf(message, size, "Add ui_scene2d before 2D game objects."); goto done; }
@@ -2198,6 +2456,26 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                         ui_ids[ui_id_count] = identifier->text;
                         ui_id_types[ui_id_count] = op;
                         ui_id_callbacks[ui_id_count++] = 0;
+                        if (emulate_ui && !vk_emulator_add_widget(&emulator,
+                                op == OP_UIRECT2D ? VK_EMULATOR_RECT : VK_EMULATOR_CIRCLE,
+                                "", scene2d_x + (float)parts[1].number,
+                                scene2d_y + (float)parts[2].number,
+                                (float)parts[3].number,
+                                op == OP_UIRECT2D ? (float)parts[4].number : (float)parts[3].number,
+                                parts[ins->count - 1].text)) {
+                            snprintf(message, size, "Could not add the 2D object to the emulator.");
+                            good = 0;
+                        }
+                        if (good && emulate_ui &&
+                                !vk_emulator_set_last_id(&emulator, identifier->text)) {
+                            snprintf(message, size, "Could not assign the 2D object id.");
+                            good = 0;
+                        }
+                        if (!good) {
+                            free(ui_ids[--ui_id_count]);
+                            for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
+                            goto done;
+                        }
                         identifier->text = NULL;
                     }
                 } else {
@@ -2209,6 +2487,21 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     size_t start = op == OP_UIVELOCITY2D ? 1 : 2;
                     for (size_t k = start; k < ins->count && good; k++) if (!parts[k].is_number || parts[k].number < -10000 || parts[k].number > 10000) { snprintf(message, size, "2D movement values must be numbers from -10000 to 10000."); good = 0; }
                     if (good && op == OP_UIKEYMOVE2D) for (char *key = parts[1].text; *key; key++) *key = (char)tolower((unsigned char)*key);
+                    if (good && emulate_ui && op == OP_UIVELOCITY2D &&
+                            !vk_emulator_set_2d_velocity(&emulator,
+                            identifier->text, (float)parts[1].number,
+                            (float)parts[2].number)) {
+                        snprintf(message, size, "Could not set 2D velocity for %s.",
+                                identifier->text);
+                        good = 0;
+                    } else if (good && emulate_ui && op == OP_UIKEYMOVE2D &&
+                            !vk_emulator_add_2d_keymove(&emulator,
+                            identifier->text, parts[1].text,
+                            (float)parts[2].number, (float)parts[3].number)) {
+                        snprintf(message, size, "Could not add 2D key movement for %s.",
+                                identifier->text);
+                        good = 0;
+                    }
                 }
                 for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
                 if (!good) goto done;
@@ -2241,7 +2534,21 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     callback_op == OP_LABEL || callback_op == OP_JUMP || callback_op == OP_IF || callback_op == OP_UNLESS ||
                     callback_op == OP_UIMOVE2D || callback_op == OP_UIFORCE2D || callback_op == OP_UISETVELOCITY2D ||
                     callback_op == OP_UIMOVE3D || callback_op == OP_UIFORCE3D || callback_op == OP_UISETVELOCITY3D || callback_op == OP_UIREMOVE3D;
-                if (!allowed) { snprintf(message, size, "Frame callbacks allow variable, branch, and 2D action instructions only."); goto done; }
+                if (!allowed) { snprintf(message, size, frame3d ? "Frame callbacks allow variable, branch, and 3D action instructions only." : "Frame callbacks allow variable, branch, and 2D action instructions only."); goto done; }
+                if (callback_op == OP_JUMP || callback_op == OP_IF ||
+                        callback_op == OP_UNLESS) {
+                    const char *target = code[callback].operands[
+                            callback_op == OP_JUMP ? 0 : 1];
+                    size_t label = index + 1;
+                    while (label < end && (code[label].opcode != OP_LABEL ||
+                            strcmp(code[label].operands[0], target)))
+                        label++;
+                    if (label == end) {
+                        snprintf(message, size,
+                                "Frame callback jumps must target labels in the callback.");
+                        goto done;
+                    }
+                }
                 if (callback_op == OP_UIMOVE2D || callback_op == OP_UIFORCE2D || callback_op == OP_UISETVELOCITY2D ||
                     callback_op == OP_UIMOVE3D || callback_op == OP_UIFORCE3D || callback_op == OP_UISETVELOCITY3D || callback_op == OP_UIREMOVE3D) {
                     int action3d = callback_op == OP_UIMOVE3D || callback_op == OP_UIFORCE3D || callback_op == OP_UISETVELOCITY3D || callback_op == OP_UIREMOVE3D;
@@ -2267,11 +2574,33 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             }
             if (frame3d) has_frame3d = 1;
             else has_frame2d = 1;
+            if (emulate_ui && frame_callback_start != SIZE_MAX) {
+                snprintf(message, size, "The portable emulator supports one frame callback per window.");
+                goto done;
+            }
+            if (emulate_ui) {
+                frame_callback_start = index + 1;
+                frame_callback_end = end;
+                frame_callback_dimension = frame3d ? 3 : 2;
+                vk_emulator_enable_frames(&emulator);
+            }
             index = end;
             continue;
         }
-        if (op == OP_UIENDFRAME2D) { snprintf(message, size, "ui_end_frame2d must close ui_frame2d."); goto done; }
-        if (op == OP_UIENDFRAME3D) { snprintf(message, size, "ui_end_frame3d must close ui_frame3d."); goto done; }
+        if (op == OP_UIENDFRAME2D || op == OP_UIENDFRAME3D) {
+            if (frame_callback_running && index == frame_callback_end &&
+                    op == (frame_callback_dimension == 3 ?
+                            OP_UIENDFRAME3D : OP_UIENDFRAME2D)) {
+                frame_callback_running = 0;
+                frame_callback_steps = 0;
+                index = active_halt_index - 1;
+                continue;
+            }
+            snprintf(message, size, op == OP_UIENDFRAME2D ?
+                    "ui_end_frame2d must close ui_frame2d." :
+                    "ui_end_frame3d must close ui_frame3d.");
+            goto done;
+        }
         if (op >= OP_UIPHYSICS2D && op <= OP_UISETVELOCITY2D) {
             if (!has_scene2d) { snprintf(message, size, "Add ui_scene2d before 2D physics instructions."); goto done; }
             Value parts[3] = {{0}};
@@ -2280,17 +2609,59 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (op == OP_UIGRAVITY2D) {
                 if (has_gravity2d || !good || !parts[0].is_number || !parts[1].is_number || fabs(parts[0].number) > 10000 || fabs(parts[1].number) > 10000) { snprintf(message, size, "ui_gravity2d needs one scene and numeric gravity values from -10000 to 10000."); good = 0; }
                 has_gravity2d = good;
+                if (good && emulate_ui && !vk_emulator_set_2d_gravity(&emulator,
+                        (float)parts[0].number, (float)parts[1].number)) {
+                    snprintf(message, size, "Could not set 2D scene gravity.");
+                    good = 0;
+                }
             } else if (op == OP_UIPHYSICS2D) {
                 size_t id = 0;
                 while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 if (!good || id == ui_id_count || (ui_id_types[id] != OP_UIRECT2D && ui_id_types[id] != OP_UICIRCLE2D) || !parts[1].is_number || parts[1].number < 0 || parts[1].number > 10000 || !parts[2].is_number || parts[2].number < 0 || parts[2].number > 1) {
                     snprintf(message, size, "ui_physics2d needs an object id, mass from 0 to 10000, and restitution from 0 to 1."); good = 0;
                 }
+                if (good && emulate_ui && !vk_emulator_set_2d_physics(&emulator,
+                        parts[0].text, (float)parts[1].number,
+                        (float)parts[2].number)) {
+                    snprintf(message, size, "Could not set 2D physics for %s.",
+                            parts[0].text);
+                    good = 0;
+                }
+            } else if (frame_callback_running &&
+                    (op == OP_UIMOVE2D || op == OP_UIFORCE2D ||
+                    op == OP_UISETVELOCITY2D)) {
+                if (!good || !value_is_text(&parts[0]) ||
+                        !parts[0].text || !parts[0].text[0] ||
+                        !parts[1].is_number || !parts[2].is_number) {
+                    snprintf(message, size, "2D callback actions need an object id and numeric values.");
+                    good = 0;
+                } else if (emulate_ui) {
+                    int applied = op == OP_UIMOVE2D ?
+                            vk_emulator_move_2d(&emulator, parts[0].text,
+                                    (float)parts[1].number,
+                                    (float)parts[2].number) :
+                            op == OP_UIFORCE2D ?
+                            vk_emulator_apply_2d_force(&emulator, parts[0].text,
+                                    (float)parts[1].number,
+                                    (float)parts[2].number,
+                                    current_frame_delta_time) :
+                            vk_emulator_set_2d_velocity(&emulator, parts[0].text,
+                                    (float)parts[1].number,
+                                    (float)parts[2].number);
+                    if (!applied) {
+                        snprintf(message, size,
+                                "Could not apply 2D callback action to %s.",
+                                parts[0].text);
+                        good = 0;
+                    }
+                }
             } else { snprintf(message, size, "2D callback actions must be inside ui_frame2d."); good = 0; }
             for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
             if (!good) goto done;
-            ui_count++;
-            last_ui_op = op;
+            if (!frame_callback_running) {
+                ui_count++;
+                last_ui_op = op;
+            }
             continue;
         }
         if (op == OP_UIMESH3D) {
@@ -2303,6 +2674,17 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             for (size_t digit = 1; valid_color && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid_color = 0;
             if (good && (!value_is_text(&parts[0]) || !parts[0].text || !parts[0].text[0] || !valid_color)) { snprintf(message, size, "ui_mesh3d needs a model path and #RRGGBB color."); good = 0; }
             for (size_t part = 1; part <= 4 && good; part++) if (!parts[part].is_number || fabs(parts[part].number) > 10000 || (part == 4 && parts[part].number <= 0)) { snprintf(message, size, "ui_mesh3d needs numeric coordinates and a positive scale up to 10000."); good = 0; }
+            if (good && emulate_ui) {
+                char mesh_error[512] = {0};
+                if (!vk_emulator_add_3d_mesh(&emulator, parts[0].text,
+                        (float)parts[1].number, (float)parts[2].number,
+                        (float)parts[3].number, (float)parts[4].number,
+                        parts[5].text, mesh_error, sizeof(mesh_error))) {
+                    snprintf(message, size, "%s", mesh_error[0] ?
+                            mesh_error : "Could not import 3D model.");
+                    good = 0;
+                }
+            }
             for (size_t part = 0; part < 6; part++) value_clear(&parts[part]);
             if (!good) goto done;
             ui_count++;
@@ -2314,11 +2696,49 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             Value parts[5] = {{0}};
             int good = 1;
             for (size_t k = 0; k < ins->count && good; k++) good = resolve(ins->operands[k], &variables, &parts[k], message, size);
-            if (op == OP_UIGRAVITY3D) {
+            if (frame_callback_running &&
+                    (op == OP_UIMOVE3D || op == OP_UIFORCE3D ||
+                    op == OP_UISETVELOCITY3D)) {
+                if (!good || !value_is_text(&parts[0]) || !parts[0].text ||
+                        !parts[0].text[0] || !parts[1].is_number ||
+                        !parts[2].is_number || !parts[3].is_number) {
+                    snprintf(message, size,
+                            "3D callback actions need an object id and numeric values.");
+                    good = 0;
+                } else if (emulate_ui) {
+                    int applied = op == OP_UIMOVE3D ?
+                            vk_emulator_move_3d(&emulator, parts[0].text,
+                                    (float)parts[1].number,
+                                    (float)parts[2].number,
+                                    (float)parts[3].number) :
+                            op == OP_UIFORCE3D ?
+                            vk_emulator_apply_3d_force(&emulator,
+                                    parts[0].text, (float)parts[1].number,
+                                    (float)parts[2].number,
+                                    (float)parts[3].number,
+                                    current_frame_delta_time) :
+                            vk_emulator_set_3d_velocity(&emulator,
+                                    parts[0].text, (float)parts[1].number,
+                                    (float)parts[2].number,
+                                    (float)parts[3].number);
+                    if (!applied) {
+                        snprintf(message, size,
+                                "Could not apply 3D callback action to %s.",
+                                parts[0].text);
+                        good = 0;
+                    }
+                }
+            } else if (op == OP_UIGRAVITY3D) {
                 if (has_gravity3d || !good || !parts[0].is_number || !parts[1].is_number || !parts[2].is_number || fabs(parts[0].number) > 10000 || fabs(parts[1].number) > 10000 || fabs(parts[2].number) > 10000) {
                     snprintf(message, size, "ui_gravity3d needs one scene and numeric gravity values from -10000 to 10000."); good = 0;
                 }
                 has_gravity3d = good;
+                if (good && emulate_ui && !vk_emulator_set_3d_gravity(&emulator,
+                        (float)parts[0].number, (float)parts[1].number,
+                        (float)parts[2].number)) {
+                    snprintf(message, size, "Could not set 3D scene gravity.");
+                    good = 0;
+                }
             } else if (op == OP_UIVOXEL3D || op == OP_UIVOXELCONTROLS3D) {
                 size_t numeric_count = op == OP_UIVOXEL3D ? 3 : 1;
                 int valid = good;
@@ -2326,15 +2746,37 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     valid = parts[component].is_number && fabs(parts[component].number) <= 10000;
                     if (op == OP_UIVOXEL3D && valid) valid = floor(parts[component].number) == parts[component].number;
                 }
-                if (op == OP_UIVOXELCONTROLS3D && valid) valid = parts[0].number > 0 && parts[0].number <= 10;
+                if (op == OP_UIVOXELCONTROLS3D && valid) valid = parts[0].number >= 0 && parts[0].number <= 10;
                 const char *color = parts[ins->count - 1].text;
                 valid = valid && value_is_text(&parts[ins->count - 1]) && color && strlen(color) == 7 && color[0] == '#';
                 for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)color[digit])) valid = 0;
                 if (!valid) { snprintf(message, size, op == OP_UIVOXEL3D ? "ui_voxel3d needs integer coordinates and a #RRGGBB color." : "ui_voxel_controls3d needs a step from 0 to 10 and a #RRGGBB color."); good = 0; }
+                if (good && emulate_ui) {
+                    int applied = op == OP_UIVOXEL3D ?
+                            vk_emulator_add_3d_voxel(&emulator,
+                                    (float)parts[0].number,
+                                    (float)parts[1].number,
+                                    (float)parts[2].number,
+                                    parts[3].text) :
+                            vk_emulator_set_3d_voxel_controls(&emulator,
+                                    (float)parts[0].number, parts[1].text);
+                    if (!applied) {
+                        snprintf(message, size, op == OP_UIVOXEL3D ?
+                                "Could not add 3D voxel." :
+                                "Could not set 3D voxel controls.");
+                        good = 0;
+                    }
+                }
             } else if (op == OP_UIREMOVE3D) {
                 size_t id = 0;
                 while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 if (!good || id == ui_id_count || !((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D)) { snprintf(message, size, "ui_remove3d needs an existing 3D object id."); good = 0; }
+                else if (emulate_ui && !vk_emulator_remove_3d(&emulator,
+                        parts[0].text)) {
+                    snprintf(message, size, "Could not remove 3D object %s.",
+                            parts[0].text);
+                    good = 0;
+                }
             } else if (op == OP_UIFOLLOW3D) {
                 size_t first = 0, target = 0;
                 while (good && first < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[first], parts[0].text ? parts[0].text : ""))) first++;
@@ -2342,6 +2784,12 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 int valid_first = first < ui_id_count && ((ui_id_types[first] >= OP_UIBOX3D && ui_id_types[first] <= OP_UIPLANE3D) || ui_id_types[first] == OP_UIMESH3D);
                 int valid_target = target < ui_id_count && ((ui_id_types[target] >= OP_UIBOX3D && ui_id_types[target] <= OP_UIPLANE3D) || ui_id_types[target] == OP_UIMESH3D);
                 if (!good || !valid_first || !valid_target || first == target || !parts[2].is_number || parts[2].number < 0 || parts[2].number > 10000) { snprintf(message, size, "ui_follow3d needs two different 3D object ids and speed from 0 to 10000."); good = 0; }
+                else if (emulate_ui && !vk_emulator_set_3d_follow(&emulator,
+                        parts[0].text, parts[1].text,
+                        (float)parts[2].number)) {
+                    snprintf(message, size, "Could not set 3D follow behavior.");
+                    good = 0;
+                }
             } else if (op == OP_UIANIMATE3D) {
                 size_t id = 0;
                 while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
@@ -2349,26 +2797,65 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 for (size_t component = 1; component <= 3 && valid; component++) valid = parts[component].is_number && fabs(parts[component].number) <= 10000;
                 valid = valid && parts[4].is_number && parts[4].number >= 0.1 && parts[4].number <= 3600;
                 if (!valid) { snprintf(message, size, "ui_animate3d needs a 3D object id, three offsets, and duration from 0.1 to 3600 seconds."); good = 0; }
+                else if (emulate_ui && !vk_emulator_set_3d_animation(&emulator,
+                        parts[0].text, (float)parts[1].number,
+                        (float)parts[2].number, (float)parts[3].number,
+                        (float)parts[4].number)) {
+                    snprintf(message, size, "Could not animate 3D object %s.",
+                            parts[0].text);
+                    good = 0;
+                }
             } else if (op == OP_UIKEYMOVE3D) {
                 size_t id = 0;
                 while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 int valid = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D) && value_is_text(&parts[1]) && parts[1].text && parts[1].text[0] && strlen(parts[1].text) <= 16;
                 for (size_t component = 2; component < 5 && valid; component++) valid = parts[component].is_number && fabs(parts[component].number) <= 10000;
                 if (!valid) { snprintf(message, size, "ui_keymove3d needs a 3D object id, key, and three numeric movement values."); good = 0; }
+                else if (emulate_ui) {
+                    for (char *key = parts[1].text; *key; key++)
+                        *key = (char)tolower((unsigned char)*key);
+                    if (!vk_emulator_add_3d_keymove(&emulator, parts[0].text,
+                            parts[1].text, (float)parts[2].number,
+                            (float)parts[3].number,
+                            (float)parts[4].number)) {
+                        snprintf(message, size,
+                                "Could not add 3D key movement for %s.",
+                                parts[0].text);
+                        good = 0;
+                    }
+                }
             } else if (op == OP_UIPHYSICS3D || op == OP_UIVELOCITY3D) {
                 size_t id = 0;
                 while (good && id < ui_id_count && (!value_is_text(&parts[0]) || strcmp(ui_ids[id], parts[0].text ? parts[0].text : ""))) id++;
                 int valid_object = good && id < ui_id_count && ((ui_id_types[id] >= OP_UIBOX3D && ui_id_types[id] <= OP_UIPLANE3D) || ui_id_types[id] == OP_UIMESH3D);
                 if (op == OP_UIVELOCITY3D) {
                     if (!valid_object || !parts[1].is_number || !parts[2].is_number || !parts[3].is_number || fabs(parts[1].number) > 10000 || fabs(parts[2].number) > 10000 || fabs(parts[3].number) > 10000) { snprintf(message, size, "ui_velocity3d needs a 3D object id and three numeric velocity components."); good = 0; }
+                    else if (emulate_ui && !vk_emulator_set_3d_velocity(
+                            &emulator, parts[0].text,
+                            (float)parts[1].number,
+                            (float)parts[2].number,
+                            (float)parts[3].number)) {
+                        snprintf(message, size,
+                                "Could not set 3D velocity for %s.",
+                                parts[0].text);
+                        good = 0;
+                    }
                 } else if (!valid_object || !parts[1].is_number || parts[1].number < 0 || parts[1].number > 10000 || !parts[2].is_number || parts[2].number < 0 || parts[2].number > 1) {
                     snprintf(message, size, "ui_physics3d needs an object id, mass from 0 to 10000, and restitution from 0 to 1."); good = 0;
+                } else if (emulate_ui && !vk_emulator_set_3d_physics(&emulator,
+                        parts[0].text, (float)parts[1].number,
+                        (float)parts[2].number)) {
+                    snprintf(message, size,
+                            "Could not set 3D physics for %s.", parts[0].text);
+                    good = 0;
                 }
             } else { snprintf(message, size, "3D callback actions must be inside ui_frame3d."); good = 0; }
             for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
             if (!good) goto done;
-            ui_count++;
-            last_ui_op = op;
+            if (!frame_callback_running) {
+                ui_count++;
+                last_ui_op = op;
+            }
             continue;
         }
         if (op == OP_UICOLOR) {
@@ -2412,7 +2899,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             continue;
         }
         if (op >= OP_WINDOW && op <= OP_UIINPUT) {
-            /* Validate exactly like the macOS engine, but there is no window system here. */
+            /* The portable interpreter validates UI geometry before recording it. */
             if ((op == OP_WINDOW && ui_count != 0) || (op != OP_WINDOW && ui_count == 0)) { snprintf(message, size, "A UI must start with exactly one window instruction."); goto done; }
             size_t numeric_end = op == OP_UIBUTTON ? ins->count - 1 : ins->count;
             Value parts[6];
@@ -2424,6 +2911,21 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             }
             size_t size_start = op == OP_WINDOW ? 1 : 3;
             if (good && (parts[size_start].number < 1 || parts[size_start + 1].number < 1)) { snprintf(message, size, "UI widths and heights must be positive."); good = 0; }
+            if (good && emulate_ui) {
+                if (op == OP_WINDOW) {
+                    good = value_is_text(&parts[0]) && parts[0].text &&
+                        vk_emulator_set_window(&emulator, parts[0].text,
+                                (int)parts[1].number, (int)parts[2].number);
+                } else {
+                    VkEmulatorKind kind = op == OP_UILABEL ? VK_EMULATOR_LABEL :
+                        op == OP_UIBUTTON ? VK_EMULATOR_BUTTON : VK_EMULATOR_INPUT;
+                    good = value_is_text(&parts[0]) && parts[0].text &&
+                        vk_emulator_add_widget(&emulator, kind, parts[0].text,
+                                (float)parts[1].number, (float)parts[2].number,
+                                (float)parts[3].number, (float)parts[4].number, NULL);
+                }
+                if (!good && !message[0]) snprintf(message, size, "Could not create a UI element.");
+            }
             for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
             if (!good) goto done;
             ui_count++; last_ui_op = op;
@@ -2764,6 +3266,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
     ok = 1;
 done:
     *ui_total = ui_count;
+    vk_emulator_destroy(&emulator);
     vk_ai_destroy(&ai_context);
     vk_game_socket_close(network_socket);
     for (size_t client = 0; client < network_client_count; client++) vk_game_socket_close(network_clients[client]);
@@ -3280,6 +3783,8 @@ int main(int argc, char **argv) {
         puts("Vektkove " VK_VERSION);
         return 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "run-python"))
+        return vk_python_run(argv[0], argc - 2, &argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "/createai")) {
         const char *name = argv[2];
         const char *mode = argc >= 4 ? argv[3] : "trained";
@@ -3326,7 +3831,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nTranspilers support documented source subsets only; they do not execute arbitrary source or install packages. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb [--emulate]\n       vk run file.vebr --key-file keyfile [--emulate]\n       vk run-python file.py [arguments ...]\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nUse run-python for full CPython behavior. Missing imports and requirements.txt dependencies are offered for installation into a per-project isolated environment after confirmation. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI programs can use --emulate in an SDL3-enabled build; see EMULATOR.md for supported features.");
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "package"))
@@ -3344,6 +3849,8 @@ int main(int argc, char **argv) {
             (!strcmp(argv[1], "transpile-python") || !strcmp(argv[1], "transpile-c") ||
              !strcmp(argv[1], "transpile-cpp") || !strcmp(argv[1], "transpile-java") ||
              !strcmp(argv[1], "transpile-lua"))) {
+        if (!strcmp(argv[1], "transpile-python"))
+            vk_python_prompt_install_if_missing();
         Buffer python = {0};
         if (!read_file(argv[2], &python)) return 1;
         if (!valid_utf8(python.data, python.size) || (python.size && memchr(python.data, '\0', python.size))) {
@@ -3403,6 +3910,7 @@ int main(int argc, char **argv) {
     }
     int compile_action = !strcmp(argv[1], "compile");
     int run_action = !strcmp(argv[1], "run");
+    int emulate_ui = 0;
     const char *key_file = NULL;
     if (compile_action) {
         if (argc == 6 && !strcmp(argv[4], "--key-file")) key_file = argv[5];
@@ -3411,10 +3919,14 @@ int main(int argc, char **argv) {
             return 1;
         }
     } else if (run_action) {
-        if (argc == 5 && !strcmp(argv[3], "--key-file")) key_file = argv[4];
-        else if (argc != 3) {
-            fprintf(stderr, "Usage: vk run file.vk|file.vkb|file.vebr [--key-file keyfile]\n");
-            return 1;
+        for (int argument = 3; argument < argc; argument++) {
+            if (!strcmp(argv[argument], "--emulate")) emulate_ui = 1;
+            else if (!strcmp(argv[argument], "--key-file") && argument + 1 < argc && !key_file)
+                key_file = argv[++argument];
+            else {
+                fprintf(stderr, "Usage: vk run file.vk|file.vkb|file.vebr [--key-file keyfile] [--emulate]\n");
+                return 1;
+            }
         }
     } else if (argc != 3 || (strcmp(argv[1], "check") && strcmp(argv[1], "ast") && strcmp(argv[1], "score"))) {
         fprintf(stderr, "Usage: vk run file.vk|file.vkb | vk run file.vebr --key-file keyfile | vk compile source.vk output.vkb|output.vebr [--key-file keyfile] | vk check file.vk | vk ast file.vk | vk score file.vk\n");
@@ -3532,11 +4044,11 @@ int main(int argc, char **argv) {
         return ok ? 0 : 1;
     }
     Buffer output = {0}; size_t ui_total = 0;
-    int ok = run_bytecode(bytecode.data, bytecode.size, &output, message, sizeof(message), &ui_total);
+    int ok = run_bytecode(bytecode.data, bytecode.size, &output, message, sizeof(message), &ui_total, emulate_ui);
     /* Like the macOS engine, a failed program produces no output, only the error. */
     if (ok && output.size) fwrite(output.data, 1, output.size, stdout);
     if (!ok) fprintf(stderr, "%s\n", message);
-    else if (ui_total) fprintf(stderr, "UI instructions require the Vektkove app.\n");
+    else if (ui_total && !emulate_ui) fprintf(stderr, "UI instructions require the Vektkove app or the --emulate option in an SDL3-enabled build.\n");
     free(output.data);
     if (encrypted_input) vk_bytecode_clear(bytecode.data, bytecode.size);
     free(bytecode.data);

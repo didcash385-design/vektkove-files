@@ -2,6 +2,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "vkpackage.h"
+#include "vkpython.h"
 
 #include <stdint.h>
 #include <stdio.h>
@@ -155,13 +156,20 @@ int vk_package_create(const unsigned char *bytecode, size_t bytecode_size,
         set_error(error, error_size, "Could not locate the Vektkove runtime executable.");
         return 0;
     }
-    struct stat output_stat, source_stat, runtime_stat;
+    char python_helper_path[4096];
+    if (!vk_python_helper_path(runtime_path, python_helper_path, sizeof(python_helper_path))) {
+        set_error(error, error_size, "Could not locate python_runtime.py.");
+        return 0;
+    }
+    struct stat output_stat, source_stat, runtime_stat, helper_stat;
     if (stat(output_path, &output_stat) == 0) {
         if ((stat(source_path, &source_stat) == 0 && output_stat.st_dev == source_stat.st_dev &&
                     output_stat.st_ino == source_stat.st_ino) ||
             (stat(executable_path, &runtime_stat) == 0 && output_stat.st_dev == runtime_stat.st_dev &&
-                    output_stat.st_ino == runtime_stat.st_ino)) {
-            set_error(error, error_size, "The package output must not replace its source or runtime.");
+                    output_stat.st_ino == runtime_stat.st_ino) ||
+            (stat(python_helper_path, &helper_stat) == 0 && output_stat.st_dev == helper_stat.st_dev &&
+                    output_stat.st_ino == helper_stat.st_ino)) {
+            set_error(error, error_size, "The package output must not replace its source, runtime, or Python helper.");
             return 0;
         }
     }
@@ -170,6 +178,13 @@ int vk_package_create(const unsigned char *bytecode, size_t bytecode_size,
     size_t runtime_size = 0;
     if (!read_runtime(executable_path, &runtime, &runtime_size)) {
         set_error(error, error_size, "Could not read the Vektkove runtime executable.");
+        return 0;
+    }
+    unsigned char *python_helper = NULL;
+    size_t python_helper_size = 0;
+    if (!read_runtime(python_helper_path, &python_helper, &python_helper_size)) {
+        free(runtime);
+        set_error(error, error_size, "Could not locate or read python_runtime.py.");
         return 0;
     }
 #ifdef _WIN32
@@ -190,24 +205,27 @@ int vk_package_create(const unsigned char *bytecode, size_t bytecode_size,
         "This package includes the Vektkove command-line runtime and compiled program.\n";
     if (launcher_length < 0 || (size_t)launcher_length >= sizeof(launcher_contents)) {
         free(runtime);
+        free(python_helper);
         set_error(error, error_size, "Could not create the package launcher.");
         return 0;
     }
     VkZipEntry entries[] = {
         {"program.vkb", bytecode, bytecode_size, 0, 0, 0},
         {runtime_name, runtime, runtime_size, 0, 0, 0},
+        {"python_runtime.py", python_helper, python_helper_size, 0, 0, 0},
         {launcher_name, (const unsigned char *)launcher_contents, (size_t)launcher_length, 0, 0, 0},
         {"README.txt", readme, sizeof(readme) - 1, 0, 0, 0}
     };
     FILE *file = fopen(output_path, "wb");
     if (!file) {
         free(runtime);
+        free(python_helper);
         set_error(error, error_size, "Could not create the package output file.");
         return 0;
     }
     int ok = 1;
     for (size_t i = 0; ok && i < sizeof(entries) / sizeof(entries[0]); i++)
-        ok = write_entry(file, &entries[i], i == 1 || i == 2);
+        ok = write_entry(file, &entries[i], i == 1 || i == 3);
     long central_offset = ftell(file);
     for (size_t i = 0; ok && i < sizeof(entries) / sizeof(entries[0]); i++)
         ok = write_central_entry(file, &entries[i]);
@@ -223,6 +241,7 @@ int vk_package_create(const unsigned char *bytecode, size_t bytecode_size,
     }
     if (fclose(file) != 0) ok = 0;
     free(runtime);
+    free(python_helper);
     if (!ok) {
         unlink(output_path);
         set_error(error, error_size, "Could not write a valid ZIP package.");

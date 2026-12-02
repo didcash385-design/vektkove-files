@@ -3,6 +3,7 @@
 #include "portable/vkcrypto.h"
 #include "portable/vkai.h"
 #include "portable/vkpy.h"
+#include "portable/vkpython.h"
 #include "portable/vkpackage.h"
 #include "portable/vklang.h"
 #include <stdio.h>
@@ -14,14 +15,16 @@ static int fail(NSString *message) {
     return 1;
 }
 
-int main(int argc, const char *argv[]) {
+int main(int argc, char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 2.0.0");
+            puts("Vektkove 2.1.0");
             return 0;
         }
+        if (argc >= 3 && !strcmp(argv[1], "run-python"))
+            return vk_python_run(argv[0], argc - 2, &argv[2]);
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 2.0.0\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\nTranspilers support documented source subsets only; they do not execute arbitrary source or install packages. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            puts("Vektkove 2.1.0\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk run-python file.py [arguments ...]\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\nUse run-python for full CPython behavior. Missing imports and requirements.txt dependencies are offered for installation into a per-project isolated environment after confirmation. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
             return 0;
         }
         if (argc == 4 && !strcmp(argv[1], "package")) {
@@ -94,6 +97,8 @@ int main(int argc, const char *argv[]) {
             (!strcmp(argv[1], "transpile-python") || !strcmp(argv[1], "transpile-c") ||
              !strcmp(argv[1], "transpile-cpp") || !strcmp(argv[1], "transpile-java") ||
              !strcmp(argv[1], "transpile-lua"))) {
+            if (!strcmp(argv[1], "transpile-python"))
+                vk_python_prompt_install_if_missing();
             NSString *sourcePath = [NSString stringWithUTF8String:argv[2]];
             NSError *fileError = nil;
             NSData *sourceData = [NSData dataWithContentsOfFile:sourcePath options:0 error:&fileError];

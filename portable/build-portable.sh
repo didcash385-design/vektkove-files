@@ -14,7 +14,7 @@ build() {  # name target output [extra flags]
   mkdir -p "dist/$name"
   native_link=""
   case "$name" in linux-*) native_link="-ldl" ;; esac
-  "$ZIG" cc -target "$target" -std=c11 -O2 -s -Wall -Wextra -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.c portable/vkai.c portable/vkjson.c portable/vkpy.c portable/vklang.c portable/vkcrypto.c portable/vknative.c portable/vkmodules.c portable/vkpackage.c deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
+  "$ZIG" cc -target "$target" -std=c11 -O2 -s -Wall -Wextra -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.c portable/vkai.c portable/vkjson.c portable/vkpy.c portable/vklang.c portable/vkcrypto.c portable/vknative.c portable/vkmodules.c portable/vkpackage.c portable/vkpython.c portable/vkemulator.c deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
   echo "built dist/$name/$output"
 }
 
@@ -32,6 +32,7 @@ build windows-x64   x86_64-windows-gnu  vk.exe -lws2_32
 build windows-arm64 aarch64-windows-gnu vk.exe -lws2_32
 
 for dir in $platforms; do
+  cp portable/python_runtime.py "dist/$dir/python_runtime.py"
   mkdir -p "dist/$dir/examples"
   cp -R examples/. "dist/$dir/examples/"
 done

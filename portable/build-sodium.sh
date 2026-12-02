@@ -2,6 +2,7 @@
 # Builds pinned, checksum-verified static libsodium libraries into deps/.
 #   portable/build-sodium.sh mac                 universal macOS (x86_64 + arm64)
 #   ZIG=/path/to/zig portable/build-sodium.sh linux-x64 | linux-aarch64 | windows-x64 | windows-arm64
+#   CC=cc portable/build-sodium.sh linux-x64-gnu | linux-aarch64-gnu (native Linux)
 set -eu
 cd "$(dirname "$0")/.."
 VERSION=1.0.20
@@ -62,6 +63,8 @@ case "$TARGET" in
     esac
     CC="$ZIG cc -target $zig_target" AR="$ZIG ar" RANLIB="$ZIG ranlib" \
       ./configure --host="$host" --disable-shared --enable-static --prefix="$STAGE" >/dev/null ;;
+  linux-x64-gnu|linux-aarch64-gnu)
+    CC="${CC:-cc}" ./configure --disable-shared --enable-static --prefix="$STAGE" >/dev/null ;;
   *) echo "unknown target $TARGET" >&2; exit 1 ;;
 esac
 make -j4 >"$WORK/make.log" 2>&1 || { tail -30 "$WORK/make.log" >&2; exit 1; }
