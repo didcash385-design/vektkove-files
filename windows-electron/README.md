@@ -12,8 +12,10 @@ installed app architecture. The prototype currently uses the 2.1.1 portable
 runner, not a 2.1.2 runner. Its UI Maker and 3D editor implement only a subset
 of the macOS designer's features, and the SDL emulator does not support all
 native UI effects. It is not yet a full-parity replacement for the Mac apps.
-The 2D designer supports drag, resize, grid snapping, IDs, bindings, colors,
-and duplication, along with form starter layouts. The 3D designer supports
+The 2D designer supports drag, resize, grid snapping, IDs, bindings, color
+source generation, and duplication, along with form starter layouts. The
+bundled emulator currently ignores control colors; form templates provide
+layouts and default button messages, not complete app logic. The 3D designer supports
 six primitive shapes, OBJ model import, camera, gravity, object IDs, physics,
 velocity, and spin. Imported OBJ paths must remain accessible when the program
 runs; OBJ materials and textures are not loaded. The separate launcher can
