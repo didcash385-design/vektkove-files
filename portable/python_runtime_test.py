@@ -76,6 +76,9 @@ def main() -> None:
         for binary in sys.argv[1:]:
             run_checked([binary, "run-python", str(script), "Vektkove"], 0,
                         "hello Vektkove handled", environment)
+            run_checked([binary, "install"], 2, "Usage: vk install id", environment)
+            run_checked([binary, "install", "0"], 2,
+                        "Extra ID must be a positive numeric ID.", environment)
 
         local_module = root / "local_helper.py"
         local_module.write_text("VALUE = 'local import works'\n", encoding="utf-8")

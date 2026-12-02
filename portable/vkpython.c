@@ -284,3 +284,17 @@ int vk_python_run(const char *executable_path, int argc, char **argv) {
     return 1;
 #endif
 }
+
+int vk_python_install_extra(const char *executable_path, const char *extra_id,
+        const char *vektkove_version) {
+    char *arguments[] = {
+        "--install-extra",
+        (char *)extra_id,
+        (char *)vektkove_version,
+    };
+    if (!extra_id || !vektkove_version) {
+        fprintf(stderr, "Usage: vk install id\n");
+        return 2;
+    }
+    return vk_python_run(executable_path, 3, arguments);
+}

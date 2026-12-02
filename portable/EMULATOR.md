@@ -38,7 +38,7 @@ The build script accepts `linux-x64`, `linux-aarch64`, `windows-x64`, and
 packages include `SDL3.dll`; the bundled SDL3 DLL is the only non-system DLL
 required by the tested Windows builds. Linux builds require `libSDL3.so` and
 platform graphics and C runtime libraries. Linux emulator builds have not been
-validated and are not included in the 2.1.0 release.
+validated and are not included in the 2.1.1 release.
 
 The command-line emulator was tested using SDL3 3.4.20. The upstream Windows
 development archives and runtime DLLs are available from the

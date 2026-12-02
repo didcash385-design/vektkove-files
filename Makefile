@@ -35,6 +35,7 @@ portable-test: vk $(SODIUM)/lib/libsodium.a
 	node portable/game_state_test.mjs /tmp/vkport-test
 	sh portable/python_transpile_test.sh ./vk /tmp/vkport-test
 	python3 portable/python_runtime_test.py /tmp/vkport-test
+	python3 portable/extras_install_test.py
 	sh portable/language_transpile_test.sh ./vk /tmp/vkport-test
 	sh portable/native_call_test.sh ./vk /tmp/vkport-test
 	sh portable/package_test.sh ./vk /tmp/vkport-test
@@ -92,8 +93,9 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NAT
 	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) $(NATIVE_SRC) $(MODULE_SRC) -o "$@"
 
 test: all engine_test
-	@test "`./vk --version`" = "Vektkove 2.1.0"
-	@test "`./vkport --version`" = "Vektkove 2.1.0"
+	@test "`./vk --version`" = "Vektkove 2.1.1"
+	@test "`./vkport --version`" = "Vektkove 2.1.1"
+	python3 portable/extras_install_test.py
 	node portable/module_import_test.mjs ./vk ./vkport
 	sh portable/native_call_test.sh ./vk ./vkport
 	@test "`./vk run examples/codecs.vk`" = "`printf 'SGVsbG8sIFZla3Rrb3ZlIQ==\\nHello, Vektkove!\\nHello, Vektkove!\\n'`"

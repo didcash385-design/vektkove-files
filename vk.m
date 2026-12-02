@@ -10,6 +10,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define VK_VERSION "2.1.1"
+
 static int fail(NSString *message) {
     fprintf(stderr, "%s\n", message.UTF8String);
     return 1;
@@ -18,13 +20,20 @@ static int fail(NSString *message) {
 int main(int argc, char *argv[]) {
     @autoreleasepool {
         if (argc == 2 && (!strcmp(argv[1], "--version") || !strcmp(argv[1], "-V"))) {
-            puts("Vektkove 2.1.0");
+            puts("Vektkove " VK_VERSION);
             return 0;
         }
         if (argc >= 3 && !strcmp(argv[1], "run-python"))
             return vk_python_run(argv[0], argc - 2, &argv[2]);
+        if (argc > 1 && !strcmp(argv[1], "install")) {
+            if (argc != 3) {
+                fprintf(stderr, "Usage: vk install id\n");
+                return 2;
+            }
+            return vk_python_install_extra(argv[0], argv[2], VK_VERSION);
+        }
         if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-            puts("Vektkove 2.1.0\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk run-python file.py [arguments ...]\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\nUse run-python for full CPython behavior. Missing imports and requirements.txt dependencies are offered for installation into a per-project isolated environment after confirmation. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
+            puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb\n       vk run file.vebr --key-file keyfile\n       vk run-python file.py [arguments ...]\n       vk install id\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk formats\n       vk keywords\n       vk --version\n\nUse run-python for full CPython behavior. Use install ID to add a Vektkove extra to the current project's isolated Python environment. Extra installers may install third-party code and packages. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI instructions are validated but require the macOS app to display.");
             return 0;
         }
         if (argc == 4 && !strcmp(argv[1], "package")) {

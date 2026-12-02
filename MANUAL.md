@@ -1,4 +1,4 @@
-# Vektkove 2.1.0 Manual
+# Vektkove 2.1.1 Manual
 
 Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
 
@@ -124,9 +124,11 @@ The command-line tools include a self-contained, incremental Python-to-Vektkove 
 
 This is not a general Python runtime or a way to run arbitrary PyPI packages. Imports (including `pip` packages), classes, `for` loops over iterables other than the supported `range` forms, `elif`, exceptions, comprehensions, decorators, async syntax, default or keyword arguments, multiline expressions, `None`, and many other Python constructs are unsupported and reported with a source line number. Boolean `and`/`or` expressions are eager rather than short-circuiting. Translation does not install packages, embed CPython, or execute generated source automatically; inspect and compile the generated `.vk` separately.
 
-For full Python behavior in the 2.1 development source, use `vk run-python file.py [arguments ...]`. This executes the script with CPython rather than translating it, so classes, exceptions, `None`, and Python's normal runtime semantics are available. When either Python command is used, the CLI checks for Python 3 and asks before showing the official download page; declining does not prevent the self-contained subset translator from running.
+For full Python behavior, use `vk run-python file.py [arguments ...]`. This executes the script with CPython rather than translating it, so classes, exceptions, `None`, and Python's normal runtime semantics are available. When either Python command is used, the CLI checks for Python 3 and asks before showing the official download page; declining does not prevent the self-contained subset translator from running.
 
 The runner checks static imports and a project-root `requirements.txt`. Missing dependencies are installed only after confirmation, into a per-project virtual environment under `~/.vektkove/python-envs` (or the Windows user profile). The environment can see packages already installed for the selected Python, but new packages are not installed into the system interpreter. Installing packages can execute third-party code. Dynamic imports may not be detected; add those dependencies to `requirements.txt`. The transpiler remains independent of this runtime and continues to support only its documented subset.
+
+Use `vk install 1` to install the VKTorch extra for the current project. It installs upstream PyTorch and a `vktorch` import shim into the same isolated environment. Run scripts with `vk run-python` to use that environment; both `import torch` and `import vktorch` are available after a successful install. Review extras before installing because their code and Python dependencies may execute third-party code. PyTorch wheel availability varies by operating system, architecture, and Python version; pip reports unsupported combinations. VKTorch is not a fork or modified PyTorch distribution. See the [Vektkove Extras repository](https://github.com/didcash385-design/vektkove-extras) for the item registry and manifest format.
 
 ### C, C++, Java, and Lua Subset Translators
 
@@ -283,7 +285,7 @@ Install `curl` on Linux or macOS and make it available on PATH; Windows uses the
 
 Online training sends the topic or URL to the selected source. Asking a hosted model sends the question and all current reference data to that service; local Ollama receives them on its configured endpoint. Requests use temporary files that may contain the question, reference data, or API key during the request. Do not put credentials in `.vk` source or train on confidential material unless you trust the selected service and machine. Web content is untrusted and may contain misleading instructions; model answers can be incorrect and must be checked.
 
-Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 2.1.0. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
+Knowledge, questions, answers, and provider responses have no fixed Vektkove byte ceiling in 2.1.1. Requests have a 30-second timeout. Errors are reported for unavailable services, missing API keys, oversized or non-UTF-8 data, and invalid formats.
 
 ### Encoding and Compression
 
@@ -588,7 +590,7 @@ From this folder, run a source file, compile source, run bytecode, or list accep
 
 `vk package source.vk|program.vkb output.zip` creates a ZIP containing compiled bytecode, the current host's CLI runtime, and a launcher script. Extract the archive and run `run.sh` on macOS/Linux or `run.bat` on Windows. The package is host-specific and includes no UI renderer, external native libraries, or application installer. Source imports are expanded when packaging; native-library imports keep their resolved paths and still require those libraries to be installed at those paths.
 
-The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator. Its Windows SDL3 bundles render UI controls and live 2D/3D game scenes with physics, collisions, and frame callbacks. Linux SDL3 emulator bundles are not included or validated in 2.1.0.
+The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator. Its Windows SDL3 bundles render UI controls and live 2D/3D game scenes with physics, collisions, and frame callbacks. Linux SDL3 emulator bundles are not included or validated in 2.1.1.
 
 ### Encrypted Bytecode
 
@@ -604,7 +606,7 @@ The key file contains exactly 32 random bytes. On macOS and Linux it is created 
 
 ## Limits and Errors
 
-The 2.1.0 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
+The 2.1.1 interpreter has no fixed instruction-count, output-size, UI-element, or metadata-count ceiling. Available memory and runtime duration remain practical constraints; programs with unbounded loops continue until stopped. Programs report errors for malformed or truncated bytecode, invalid operands, undefined variables or labels, invalid variable names, division by zero, non-finite numeric results, and invalid UI values.
 
 Use the **Manual** tab for command help. The engine's `diagnose` facility also reports unknown instructions, wrong operand counts, duplicate or unused labels, undefined variables, some UI ordering mistakes, and unreachable code. Diagnostics are advisory for some runtime-dependent conditions; **Test Code** remains the final check for a program.
 
@@ -628,6 +630,6 @@ VKLINK/2 uses Argon2id and authenticated XChaCha20-Poly1305 secret streams; it i
 
 ## Platforms and Building
 
-The native editor, launcher, UI Maker, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. Linux and Windows use the portable runner, a separate implementation with fewer instructions. Windows SDL3 bundles support live 2D/3D scenes; the Linux SDL3 emulator is not included or validated in 2.1.0.
+The native editor, launcher, UI Maker, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. Linux and Windows use the portable runner, a separate implementation with fewer instructions. Windows SDL3 bundles support live 2D/3D scenes; the Linux SDL3 emulator is not included or validated in 2.1.1.
 
 Install Apple Command Line Tools, then run `make` to build the native apps and command-line programs. Run `make test` for the interpreter, native UI and launcher self-tests, command-line checks, and chat tests. The portable differential and fuzz checks are available with `make portable-test`. Cross-build the Linux and Windows runners with Zig using `ZIG=/path/to/zig portable/build-portable.sh`; outputs go to `dist/`.

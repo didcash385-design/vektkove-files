@@ -30,7 +30,7 @@
 #include "vkemulator.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "2.1.0"
+#define VK_VERSION "2.1.1"
 #ifdef _WIN32
 #define strcasecmp _stricmp
 #else
@@ -3785,6 +3785,13 @@ int main(int argc, char **argv) {
     }
     if (argc >= 3 && !strcmp(argv[1], "run-python"))
         return vk_python_run(argv[0], argc - 2, &argv[2]);
+    if (argc > 1 && !strcmp(argv[1], "install")) {
+        if (argc != 3) {
+            fprintf(stderr, "Usage: vk install id\n");
+            return 2;
+        }
+        return vk_python_install_extra(argv[0], argv[2], VK_VERSION);
+    }
     if (argc >= 3 && !strcmp(argv[1], "/createai")) {
         const char *name = argv[2];
         const char *mode = argc >= 4 ? argv[3] : "trained";
@@ -3831,7 +3838,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && (!strcmp(argv[1], "--help") || !strcmp(argv[1], "-h"))) {
-        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb [--emulate]\n       vk run file.vebr --key-file keyfile [--emulate]\n       vk run-python file.py [arguments ...]\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nUse run-python for full CPython behavior. Missing imports and requirements.txt dependencies are offered for installation into a per-project isolated environment after confirmation. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI programs can use --emulate in an SDL3-enabled build; see EMULATOR.md for supported features.");
+        puts("Vektkove " VK_VERSION "\nUsage: vk run file.vk|file.vkb [--emulate]\n       vk run file.vebr --key-file keyfile [--emulate]\n       vk run-python file.py [arguments ...]\n       vk install id\n       vk compile file.vk out.vkb\n       vk compile file.vk out.vebr --key-file keyfile\n       vk package file.vk|file.vkb output.zip\n       vk keygen keyfile\n       vk check file.vk\n       vk ast file.vk\n       vk score file.vk\n       vk transpile-python file.py [out.vk]\n       vk transpile-c file.c [out.vk]\n       vk transpile-cpp file.cpp [out.vk]\n       vk transpile-java file.java [out.vk]\n       vk transpile-lua file.lua [out.vk]\n       vk encode FORMAT [input|-] [output|-]\n       vk decode FORMAT [input|-] [output|-]\n       vk /createai NAME trained|manual [payload]\n       vk encrypt-game archive output\n       vk decrypt-game input archive\n       vk formats\n       vk keyword-count\n       vk chat listen|connect address port\n       vk --version\n\nUse run-python for full CPython behavior. Use install ID to add a Vektkove extra to the current project's isolated Python environment. Extra installers may install third-party code and packages. transpile-python remains a documented subset translator. .vebr files use authenticated encryption; keep the separate key file private and backed up.\n/createai stores local training text or manual code in ~/.vektkove/local-ai. UI programs can use --emulate in an SDL3-enabled build; see EMULATOR.md for supported features.");
         return 0;
     }
     if (argc == 4 && !strcmp(argv[1], "package"))
