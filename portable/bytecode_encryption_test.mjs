@@ -29,6 +29,10 @@ function runOk(binary, args) {
   return result;
 }
 
+function normalizeNewlines(value) {
+  return value.replace(/\r\n/g, '\n');
+}
+
 try {
   await writeFile(source, `text message "${secret}"\nout $message\nhalt\n`);
   runOk(primary, ['keygen', key]);
@@ -51,10 +55,10 @@ try {
   assert.equal(ciphertext.subarray(0, 8).toString('binary'), 'VKEBR01\0');
   assert.equal(ciphertext.includes(Buffer.from(secret)), false, 'encrypted bytecode must not expose source strings');
   assert.equal(run(primary, ['run', encrypted]).status, 1, 'running .vebr must require a key');
-  assert.equal(runOk(primary, ['run', encrypted, '--key-file', key]).stdout, `${secret}\n`);
-  assert.equal(runOk(secondary, ['run', encrypted, '--key-file', key]).stdout, `${secret}\n`);
+  assert.equal(normalizeNewlines(runOk(primary, ['run', encrypted, '--key-file', key]).stdout), `${secret}\n`);
+  assert.equal(normalizeNewlines(runOk(secondary, ['run', encrypted, '--key-file', key]).stdout), `${secret}\n`);
   runOk(secondary, ['compile', source, portableEncrypted, '--key-file', key]);
-  assert.equal(runOk(primary, ['run', portableEncrypted, '--key-file', key]).stdout, `${secret}\n`);
+  assert.equal(normalizeNewlines(runOk(primary, ['run', portableEncrypted, '--key-file', key]).stdout), `${secret}\n`);
 
   runOk(secondary, ['keygen', wrongKey]);
   const wrongResult = run(primary, ['run', encrypted, '--key-file', wrongKey]);
