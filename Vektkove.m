@@ -94,6 +94,24 @@ static NSImage *vektkoveDockIcon(void) {
 - (BOOL)isFlipped { return YES; }
 @end
 
+static NSURL *VKLauncherExecutableURL(void) {
+    NSString *relative = @"VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher";
+    NSFileManager *files = NSFileManager.defaultManager;
+    NSMutableArray<NSURL *> *candidates = [NSMutableArray array];
+    // A copy inside the editor bundle survives moving the editor or macOS app translocation.
+    [candidates addObject:[NSBundle.mainBundle.bundleURL URLByAppendingPathComponent:@"Contents/Helpers"]];
+    [candidates addObject:[NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent]];
+    [candidates addObject:[NSURL fileURLWithPath:@"/Applications"]];
+    [candidates addObject:[NSURL fileURLWithPath:[NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]]];
+    for (NSURL *folder in candidates) {
+        NSURL *executable = [folder URLByAppendingPathComponent:relative];
+        if ([files isExecutableFileAtPath:executable.path]) return executable;
+    }
+    NSURL *app = [NSWorkspace.sharedWorkspace URLForApplicationWithBundleIdentifier:@"com.vektkove.launcher"];
+    NSURL *executable = [app URLByAppendingPathComponent:@"Contents/MacOS/VektkoveLauncher"];
+    return executable && [files isExecutableFileAtPath:executable.path] ? executable : nil;
+}
+
 static NSColor *colorFromHex(NSString *hex) {
     if (hex.length != 7 || ![hex hasPrefix:@"#"]) return NSColor.controlBackgroundColor;
     unsigned value = 0;
@@ -2161,9 +2179,14 @@ static CGFloat contrast(NSColor *first, NSColor *second, NSAppearance *appearanc
         }
         source = expandedSource;
     }
-    NSURL *folder = [NSBundle.mainBundle.bundleURL URLByDeletingLastPathComponent];
+    NSURL *launcher = VKLauncherExecutableURL();
+    if (!launcher) {
+        if (error) *error = [NSError errorWithDomain:@"Vektkove" code:3
+                userInfo:@{NSLocalizedDescriptionKey: @"VektkoveLauncher.app was not found. Keep it in the same folder as Vektkove.app (as in the downloaded archive), or in /Applications."}];
+        return nil;
+    }
     NSTask *task = [[NSTask alloc] init];
-    task.executableURL = [folder URLByAppendingPathComponent:@"VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher"];
+    task.executableURL = launcher;
     task.arguments = [@[@"--stdin"] arrayByAddingObjectsFromArray:arguments];
     NSURL *workingDirectory = self.fileURL.URLByDeletingLastPathComponent ?: self.projectURL;
     if (workingDirectory) task.currentDirectoryURL = workingDirectory;

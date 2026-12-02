@@ -53,9 +53,12 @@ ai-test: vk vkport
 	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined $(AI_SRC) portable/ai_test.c -o /tmp/vektkove-ai-test
 	node portable/ai_integration_test.mjs /tmp/vektkove-ai-test ./vk ./vkport
 
-$(APP): VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE Info.plist Makefile
+$(APP): $(LAUNCHER) VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE Info.plist Makefile
 	mkdir -p Vektkove.app/Contents/MacOS
 	mkdir -p Vektkove.app/Contents/Resources
+	mkdir -p Vektkove.app/Contents/Helpers
+	rm -rf Vektkove.app/Contents/Helpers/VektkoveLauncher.app
+	cp -R VektkoveLauncher.app Vektkove.app/Contents/Helpers/VektkoveLauncher.app
 	cp Info.plist Vektkove.app/Contents/Info.plist
 	cp third_party/mini3d/LICENSE Vektkove.app/Contents/Resources/Mini3D-LICENSE.txt
 	cp third_party/cjson/LICENSE Vektkove.app/Contents/Resources/cJSON-LICENSE.txt
