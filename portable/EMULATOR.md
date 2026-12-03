@@ -13,7 +13,7 @@ callbacks, 2D rectangles and circles, and a live 3D viewport. Game scenes
 support frame callbacks, gravity, velocity, forces, physics, collisions, and
 collision enter/exit variables. 3D scenes also support primitives, OBJ meshes,
 camera and light setup, spin, follow, animation, key movement, and voxel
-editing. Audio and other native-only UI effects are not implemented.
+editing. `ui_color` colors the next control. `ui_note` plays a plain sine tone and `ui_sound` plays WAV files when the window opens; instrument samples, other formats, and other native-only UI effects are not implemented.
 The 3D renderer sorts triangles far-to-near rather than using a depth buffer,
 so intersecting geometry may render imperfectly. OBJ import currently loads
 geometry only; materials and textures are not imported.

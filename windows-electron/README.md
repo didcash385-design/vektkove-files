@@ -1,6 +1,6 @@
 # Vektkove Windows desktop app
 
-This unreleased Electron app is Windows-only and targets Vektkove 2.1.2. It
+This Electron app targets Vektkove 2.1.2 on Windows (x64/ARM64) and Linux (x64/arm64; build with `npm run package:linux:x64` or `:arm64`, with `set-vektkove-default.sh` to register `.vk`). It
 provides a project explorer, source editor, compile and run actions, searchable
 manual, UI Maker, 3D scene builder, and optional OpenAI/Ollama code generation.
 UI programs run with the bundled SDL3 emulator; keep the application folder
@@ -14,14 +14,14 @@ of the macOS designer's features, and the SDL emulator does not support all
 native UI effects. It is not yet a full-parity replacement for the Mac apps.
 The 2D designer supports drag, resize, grid snapping, IDs, bindings, color
 source generation, and duplication, along with form starter layouts. The
-bundled emulator currently ignores control colors; form templates provide
+emulator applies control colors; form templates provide
 layouts and default button messages, not complete app logic. The 3D designer supports
 six primitive shapes, OBJ model import, camera, gravity, object IDs, physics,
 velocity, and spin. Imported OBJ paths must remain accessible when the program
 runs; OBJ materials and textures are not loaded. The separate launcher can
 test the current unsaved editor contents or open a `.vk` file independently.
 The 2D Game starter layout and circle/rectangle controls are available.
-Sound import remains unavailable.
+The emulator plays `ui_note` tones and WAV `ui_sound` files; sound import in the designer remains unavailable.
 
 To run `.vk` files by double-clicking them, run `Set-VektkoveDefault.ps1` beside
 `Vektkove.exe` (right-click, Run with PowerShell). It registers the app for the
