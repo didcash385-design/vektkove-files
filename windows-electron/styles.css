@@ -912,3 +912,5 @@ textarea {
   }
 
 }
+
+.designer-control[data-type="circle2d"] { border-radius: 50%; }

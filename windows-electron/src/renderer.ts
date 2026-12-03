@@ -1,5 +1,7 @@
 import {
   createFormTemplate,
+  createGameTemplate,
+  GAME_TEMPLATE_NAME,
   FORM_TEMPLATES,
   generateSceneSource,
   generateUISource,
@@ -394,11 +396,11 @@ function addMakerControl(type: UIElementSpec["type"]): void {
   const y = 18 + makerControls.length * 42;
   makerControls.push({
     type,
-    text: type === "label" ? "Label" : type === "input" ? "Your name" : "Button",
+    text: type === "label" ? "Label" : type === "input" ? "Your name" : type === "button" ? "Button" : type === "circle2d" ? "Circle" : "Rectangle",
     x: 20,
     y,
-    width: type === "button" ? 140 : 220,
-    height: 32,
+    width: type === "button" ? 140 : type === "circle2d" ? 36 : type === "rect2d" ? 60 : 220,
+    height: type === "circle2d" ? 36 : type === "rect2d" ? 30 : 32,
     message: type === "button" ? "Button clicked" : undefined,
     id: uniqueControlId(`${type}${makerControls.length + 1}`),
     color: "#dce7f5",
@@ -495,7 +497,7 @@ function renderMakerControls(): void {
 
     const type = document.createElement("select");
     type.setAttribute("aria-label", "Control type");
-    for (const option of ["label", "input", "button"] as const) {
+    for (const option of ["label", "input", "button", "circle2d", "rect2d"] as const) {
       const item = document.createElement("option");
       item.value = option;
       item.textContent = option;
@@ -869,6 +871,8 @@ bindClick("maker-3d-mode", () => setMakerMode("scene"));
 bindClick("add-label", () => addMakerControl("label"));
 bindClick("add-input", () => addMakerControl("input"));
 bindClick("add-button", () => addMakerControl("button"));
+bindClick("add-circle2d", () => addMakerControl("circle2d"));
+bindClick("add-rect2d", () => addMakerControl("rect2d"));
 bindClick("add-box", () => addSceneObject("box"));
 bindClick("add-sphere", () => addSceneObject("sphere"));
 bindClick("add-cylinder", () => addSceneObject("cylinder"));
@@ -891,7 +895,7 @@ bindClick("ai-generate", generateAI);
 bindClick("ai-use", useGeneratedAI);
 byId<HTMLSelectElement>("ai-provider").addEventListener("change", updateAIProvider);
 const templateSelect = byId<HTMLSelectElement>("designer-template");
-for (const name of Object.keys(FORM_TEMPLATES)) {
+for (const name of [GAME_TEMPLATE_NAME, ...Object.keys(FORM_TEMPLATES)]) {
   const option = document.createElement("option");
   option.value = name;
   option.textContent = name;
@@ -900,9 +904,10 @@ for (const name of Object.keys(FORM_TEMPLATES)) {
 templateSelect.addEventListener("change", () => {
   const name = templateSelect.value;
   templateSelect.value = "";
-  if (!Object.hasOwn(FORM_TEMPLATES, name)) return;
+  const isGame = name === GAME_TEMPLATE_NAME;
+  if (!isGame && !Object.hasOwn(FORM_TEMPLATES, name)) return;
   if (makerControls.length && !window.confirm("Replace the current UI design with this starter layout?")) return;
-  const spec = createFormTemplate(name as keyof typeof FORM_TEMPLATES);
+  const spec = isGame ? createGameTemplate() : createFormTemplate(name as keyof typeof FORM_TEMPLATES);
   makerControls = spec.elements;
   byId<HTMLInputElement>("maker-window-title").value = spec.title;
   byId<HTMLInputElement>("maker-width").value = String(spec.width);

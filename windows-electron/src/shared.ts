@@ -1,5 +1,5 @@
 export interface UIElementSpec {
-  type: "label" | "input" | "button";
+  type: "label" | "input" | "button" | "circle2d" | "rect2d";
   text: string;
   x: number;
   y: number;
@@ -40,6 +40,18 @@ export const FORM_TEMPLATES = {
   "Music Player": { headline: "Now playing", fields: ["Track name"], buttons: ["Previous", "Play", "Next"] },
   Dashboard: { headline: "Overview", fields: ["Search dashboard"], buttons: ["Refresh", "Reports", "Help"] }
 } satisfies Record<string, { headline: string; fields: string[]; buttons: string[] }>;
+
+export const GAME_TEMPLATE_NAME = "2D Game";
+
+export function createGameTemplate(): UISpec {
+  return {
+    title: GAME_TEMPLATE_NAME, width: 480, height: 300,
+    elements: [
+      { type: "circle2d", text: "Player", id: "player", color: "#32C8B2", x: 56, y: 128, width: 36, height: 36 },
+      { type: "rect2d", text: "Orb", id: "orb", color: "#FF7059", x: 328, y: 96, width: 30, height: 30 }
+    ]
+  };
+}
 
 export function createFormTemplate(name: keyof typeof FORM_TEMPLATES): UISpec {
   const template = FORM_TEMPLATES[name];
@@ -131,10 +143,13 @@ export function generateUISource(spec: UISpec): string {
       bindings.add(binding);
     }
   }
+  const hasGame2D = spec.elements.some((element) => element.type === "circle2d" || element.type === "rect2d");
   const lines = [
     ...Array.from(bindings, (binding) => `text ${binding} ""`),
+    ...(hasGame2D ? ["set frames 0", "set hits 0"] : []),
     "import ui",
-    `window ${quoted(spec.title)} ${width} ${height}`
+    `window ${quoted(spec.title)} ${width} ${height}`,
+    ...(hasGame2D ? [`ui_scene2d 0 0 ${width} ${height}`] : [])
   ];
 
   for (const element of spec.elements) {
@@ -142,6 +157,20 @@ export function generateUISource(spec: UISpec): string {
     const y = numberText(element.y, "Control Y");
     const controlWidth = numberText(element.width, "Control width", true);
     const controlHeight = numberText(element.height, "Control height", true);
+    if (element.type === "circle2d" || element.type === "rect2d") {
+      const shapeId = element.id?.trim();
+      if (!shapeId) throw new Error("2D shapes require an ID.");
+      validateColor(element.color ?? "#32C8B2");
+      const shapeColor = quoted(element.color ?? "#32C8B2");
+      if (element.type === "circle2d") {
+        lines.push(`ui_circle2d ${quoted(shapeId)} ${x} ${y} ${controlWidth} ${shapeColor}`);
+        lines.push(`ui_physics2d ${quoted(shapeId)} 0 0.25`);
+      } else {
+        lines.push(`ui_rect2d ${quoted(shapeId)} ${x} ${y} ${controlWidth} ${controlHeight} ${shapeColor}`);
+        lines.push(`ui_physics2d ${quoted(shapeId)} 1 0.8`);
+      }
+      continue;
+    }
     const common = `${quoted(element.text)} ${x} ${y} ${controlWidth} ${controlHeight}`;
     if (element.color) {
       validateColor(element.color);

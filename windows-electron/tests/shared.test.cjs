@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
-const { FORM_TEMPLATES, createFormTemplate, generateSceneSource, generateUISource } = require("../dist/shared.cjs");
+const { FORM_TEMPLATES, createFormTemplate, createGameTemplate, generateSceneSource, generateUISource } = require("../dist/shared.cjs");
 
 test("UI Maker emits escaped, runnable source for its controls", () => {
   const source = generateUISource({
@@ -139,4 +139,12 @@ test("3D models retain a safely quoted OBJ path", () => {
     title: "Model", width: 320, height: 240, cameraX: 0, cameraY: 0, cameraZ: 12,
     objects: [{ type: "model", x: 0, y: 0, z: 0, size: 1, color: "#123456" }]
   }), /OBJ model path/);
+});
+
+test("2D game starter generates a physics scene matching the Mac layout", () => {
+  const source = generateUISource(createGameTemplate());
+  assert.match(source, /^set frames 0\nset hits 0\nimport ui\nwindow "2D Game" 480 300\nui_scene2d 0 0 480 300\n/);
+  assert.match(source, /ui_circle2d "player" 56 128 36 "#32C8B2"\nui_physics2d "player" 0 0.25/);
+  assert.match(source, /ui_rect2d "orb" 328 96 30 30 "#FF7059"\nui_physics2d "orb" 1 0.8/);
+  assert.throws(() => generateUISource({ title: "g", width: 100, height: 100, elements: [{ type: "rect2d", text: "r", x: 0, y: 0, width: 5, height: 5 }] }), /require an ID/);
 });

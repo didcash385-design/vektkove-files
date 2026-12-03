@@ -20,7 +20,8 @@ six primitive shapes, OBJ model import, camera, gravity, object IDs, physics,
 velocity, and spin. Imported OBJ paths must remain accessible when the program
 runs; OBJ materials and textures are not loaded. The separate launcher can
 test the current unsaved editor contents or open a `.vk` file independently.
-Sound import and game starter layouts remain unavailable.
+The 2D Game starter layout and circle/rectangle controls are available.
+Sound import remains unavailable.
 
 To run `.vk` files by double-clicking them, run `Set-VektkoveDefault.ps1` beside
 `Vektkove.exe` (right-click, Run with PowerShell). It registers the app for the
