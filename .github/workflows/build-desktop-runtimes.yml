@@ -1,0 +1,202 @@
+name: Build desktop runtimes and apps
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'portable/**'
+      - 'windows-electron/**'
+      - '.github/workflows/build-desktop-runtimes.yml'
+
+permissions:
+  contents: read
+
+env:
+  SDL_VERSION: 3.4.20
+  ZIG_VERSION: 0.15.2
+
+jobs:
+  windows-runners:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Zig
+        run: |
+          curl -fL "https://ziglang.org/download/$ZIG_VERSION/zig-x86_64-linux-$ZIG_VERSION.tar.xz" -o zig.tar.xz
+          mkdir -p "$RUNNER_TEMP/zig" && tar -xJf zig.tar.xz -C "$RUNNER_TEMP/zig" --strip-components=1
+          echo "ZIG=$RUNNER_TEMP/zig/zig" >> "$GITHUB_ENV"
+      - name: Download SDL3
+        run: |
+          base="https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION"
+          cd "$RUNNER_TEMP"
+          curl -fLO "$base/SDL3-devel-$SDL_VERSION-mingw.tar.gz"
+          curl -fLO "$base/SDL3-devel-$SDL_VERSION-VC.zip"
+          curl -fLO "$base/SDL3-$SDL_VERSION-win32-arm64.zip"
+          tar -xzf "SDL3-devel-$SDL_VERSION-mingw.tar.gz"
+          unzip -q "SDL3-devel-$SDL_VERSION-VC.zip"
+          mkdir arm64-runtime && unzip -q "SDL3-$SDL_VERSION-win32-arm64.zip" -d arm64-runtime
+          # Assemble an ARM64 prefix: headers and import library from the VC SDK, DLL from the runtime ZIP.
+          arm="$RUNNER_TEMP/sdl-arm64"
+          mkdir -p "$arm/lib" "$arm/bin"
+          cp -R "SDL3-$SDL_VERSION/include" "$arm/include"
+          cp "SDL3-$SDL_VERSION/lib/arm64/SDL3.lib" "$arm/lib/SDL3.lib"
+          cp arm64-runtime/SDL3.dll "$arm/bin/SDL3.dll"
+          cp "SDL3-$SDL_VERSION/LICENSE.txt" "$arm/LICENSE.txt"
+          echo "SDL_X64=$RUNNER_TEMP/SDL3-$SDL_VERSION/x86_64-w64-mingw32" >> "$GITHUB_ENV"
+          echo "SDL_ARM64=$arm" >> "$GITHUB_ENV"
+      - name: Build Windows runners
+        run: |
+          set -eu
+          SDL3_PREFIX="$SDL_X64" portable/build-emulator.sh windows-x64
+          SDL3_PREFIX="$SDL_ARM64" portable/build-emulator.sh windows-arm64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-windows
+          path: dist/emulator/windows-*
+          if-no-files-found: error
+
+  linux-runners:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            target: linux-x64
+            sodium: linux-x64-gnu
+          - runner: ubuntu-24.04-arm
+            target: linux-aarch64
+            sodium: linux-aarch64-gnu
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxfixes-dev libxi-dev libxss-dev libxkbcommon-dev libwayland-dev wayland-protocols libdrm-dev libgbm-dev libgl1-mesa-dev libasound2-dev libpulse-dev libudev-dev libdbus-1-dev
+      - name: Build SDL3 from source
+        run: |
+          curl -fL "https://github.com/libsdl-org/SDL/releases/download/release-$SDL_VERSION/SDL3-$SDL_VERSION.tar.gz" -o sdl.tar.gz
+          mkdir sdl-src && tar -xzf sdl.tar.gz -C sdl-src --strip-components=1
+          cmake -S sdl-src -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$RUNNER_TEMP/sdl3"
+          cmake --build sdl-build
+          cmake --install sdl-build
+          mkdir -p "$RUNNER_TEMP/sdl3/share/licenses/SDL3"
+          cp sdl-src/LICENSE.txt "$RUNNER_TEMP/sdl3/share/licenses/SDL3/LICENSE.txt"
+          ls "$RUNNER_TEMP/sdl3/lib"*
+      - name: Build runner and run emulator tests
+        run: |
+          set -eu
+          export SDL3_PREFIX="$RUNNER_TEMP/sdl3"
+          CC=cc portable/build-sodium.sh "${{ matrix.sodium }}"
+          portable/build-emulator.sh "${{ matrix.target }}"
+          out="dist/emulator/${{ matrix.target }}"
+          ./"$out"/vk --version
+          SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./"$out"/vk run examples/hello.vk
+          printf '%s\n' 'import ui' 'window "T" 200 100' 'ui_color "#FF0000"' 'ui_button "Go" 10 10 80 30 "hi"' 'ui_note piano 60 0.2' 'halt' > /tmp/colored.vk
+          ./"$out"/vk check /tmp/colored.vk
+      - name: Package
+        run: |
+          cd dist/emulator/${{ matrix.target }}
+          tar -czf "$GITHUB_WORKSPACE/vektkove-emulator-${{ matrix.target }}.tar.gz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: runtime-${{ matrix.target }}
+          path: dist/emulator/${{ matrix.target }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ matrix.target }}
+          path: vektkove-emulator-${{ matrix.target }}.tar.gz
+
+  linux-app:
+    needs: [linux-runners]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            arch: x64
+          - runner: ubuntu-24.04-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: windows-electron/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-linux-*
+          path: ${{ runner.temp }}/emulators
+      - name: Arrange runtimes
+        run: |
+          set -eu
+          for d in "$RUNNER_TEMP"/emulators/runtime-*; do mv "$d" "$RUNNER_TEMP/emulators/${d##*/runtime-}"; done
+          chmod +x "$RUNNER_TEMP"/emulators/linux-*/vk
+          echo "VEKTKOVE_EMULATOR_DIR=$RUNNER_TEMP/emulators" >> "$GITHUB_ENV"
+      - name: Test, package and start the app
+        working-directory: windows-electron
+        run: |
+          set -eu
+          sudo apt-get update && sudo apt-get install -y xvfb libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6
+          npm ci
+          npm test
+          npm run prepare-runtime:linux
+          xvfb-run -a npm run test:electron -- --no-sandbox
+          npm run package:linux:${{ matrix.arch }}
+          ls -lh release/*.tar.gz
+          dir=$(ls -d release/linux-*unpacked)
+          xvfb-run -a "$dir/vektkove" --no-sandbox &
+          pid=$!
+          sleep 8
+          kill -0 "$pid"
+          kill "$pid"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-linux-app-${{ matrix.arch }}
+          path: windows-electron/release/*.tar.gz
+          if-no-files-found: error
+
+  windows-app:
+    needs: [windows-runners]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            arch: x64
+          - runner: windows-11-arm
+            arch: arm64
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          architecture: ${{ matrix.arch }}
+          cache: npm
+          cache-dependency-path: windows-electron/package-lock.json
+      - uses: actions/download-artifact@v4
+        with:
+          name: runtime-windows
+          path: ${{ runner.temp }}/emulators
+      - name: Test and package
+        working-directory: windows-electron
+        shell: bash
+        run: |
+          set -eu
+          export VEKTKOVE_EMULATOR_DIR="$RUNNER_TEMP/emulators"
+          npm ci
+          npm test
+          npm run prepare-runtime
+          npm run test:electron
+          npm run package:win:${{ matrix.arch }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-windows-app-${{ matrix.arch }}
+          path: windows-electron/release/*.zip
+          if-no-files-found: error

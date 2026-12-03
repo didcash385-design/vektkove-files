@@ -1,8 +1,8 @@
 {
-  "name": "vektkove-windows",
+  "name": "vektkove-desktop",
   "version": "2.1.2",
   "private": true,
-  "description": "Vektkove Windows desktop editor built with Electron",
+  "description": "Vektkove desktop editor built with Electron (Windows and Linux)",
   "main": "dist/main.cjs",
   "scripts": {
     "build": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.renderer.json && esbuild src/main.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/main.cjs && esbuild src/preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/preload.cjs && esbuild src/launcher-preload.ts --bundle --platform=node --format=cjs --external:electron --outfile=dist/launcher-preload.cjs && esbuild src/shared.ts --bundle --platform=node --format=cjs --outfile=dist/shared.cjs && esbuild src/renderer.ts --bundle --platform=browser --target=chrome130 --outfile=dist/renderer.js && esbuild src/launcher.ts --bundle --platform=browser --target=chrome130 --outfile=dist/launcher.js",
@@ -10,7 +10,10 @@
     "test:electron": "npm run build && electron tests/electron-smoke.cjs",
     "prepare-runtime": "sh scripts/prepare-runtime.sh",
     "package:win:x64": "npm run build && npm run prepare-runtime && electron-builder --win zip --x64 && node scripts/create-amd64-alias.cjs",
-    "package:win:arm64": "npm run build && npm run prepare-runtime && electron-builder --win zip --arm64"
+    "package:win:arm64": "npm run build && npm run prepare-runtime && electron-builder --win zip --arm64",
+    "prepare-runtime:linux": "VEKTKOVE_RUNTIME_PLATFORM=linux sh scripts/prepare-runtime.sh",
+    "package:linux:x64": "npm run build && npm run prepare-runtime:linux && electron-builder --linux tar.gz --x64",
+    "package:linux:arm64": "npm run build && npm run prepare-runtime:linux && electron-builder --linux tar.gz --arm64"
   },
   "devDependencies": {
     "@types/node": "^26.6.11",
@@ -25,7 +28,7 @@
     "tar": "^8.0.5"
   },
   "build": {
-    "appId": "com.vektkove.windows",
+    "appId": "com.vektkove.desktop",
     "productName": "Vektkove",
     "asar": true,
     "directories": {
@@ -37,12 +40,6 @@
       "launcher.html",
       "styles.css",
       "package.json"
-    ],
-    "extraFiles": [
-      {
-        "from": "scripts/Set-VektkoveDefault.ps1",
-        "to": "Set-VektkoveDefault.ps1"
-      }
     ],
     "extraResources": [
       {
@@ -67,8 +64,34 @@
             "arm64"
           ]
         }
-      ]
+      ],
+      "extraFiles": [
+        {
+          "from": "scripts/Set-VektkoveDefault.ps1",
+          "to": "Set-VektkoveDefault.ps1"
+        }
+      ],
+      "artifactName": "vektkove-${version}-windows-${arch}-electron.${ext}"
     },
-    "artifactName": "vektkove-${version}-windows-${arch}-electron.${ext}"
+    "linux": {
+      "target": [
+        {
+          "target": "tar.gz",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "category": "Development",
+      "executableName": "vektkove",
+      "extraFiles": [
+        {
+          "from": "scripts/set-vektkove-default.sh",
+          "to": "set-vektkove-default.sh"
+        }
+      ],
+      "artifactName": "vektkove-${version}-linux-${arch}-electron.${ext}"
+    }
   }
 }

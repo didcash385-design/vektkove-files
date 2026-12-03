@@ -47,7 +47,7 @@ app.whenReady().then(async () => {
     assert.equal(design.controls, 1);
     assert.match(design.source, /ui_button "Button"/);
     await editor.webContents.executeJavaScript("document.getElementById('maker-close').click()");
-    const source = process.platform === "win32" ? 'out "launcher smoke"\nhalt\n' : null;
+    const source = (process.platform === "win32" || process.platform === "linux") ? 'out "launcher smoke"\nhalt\n' : null;
     await editor.webContents.executeJavaScript(
       `window.vektkove.openLauncher(${JSON.stringify(source)}, null, false)`
     );
@@ -59,7 +59,7 @@ app.whenReady().then(async () => {
       () => launcher.webContents.executeJavaScript("document.readyState === 'complete' && !!window.launcher"),
       "Launcher preload did not load."
     );
-    if (process.platform === "win32") {
+    if ((process.platform === "win32" || process.platform === "linux")) {
       const output = await waitFor(async () => {
         const content = await launcher.webContents.executeJavaScript(
           "({text: document.getElementById('launcher-output').textContent, status: document.getElementById('launcher-status').textContent})"

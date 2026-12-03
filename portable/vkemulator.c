@@ -24,6 +24,75 @@ static char *duplicate_text(const char *text) {
     return copy;
 }
 
+
+#define VK_AUDIO_QUEUE 64
+#define VK_AUDIO_STREAMS 64
+typedef struct { float frequency, seconds; char *path; } VkQueuedSound;
+static VkQueuedSound queued_sounds[VK_AUDIO_QUEUE];
+static size_t queued_sound_count;
+static SDL_AudioStream *audio_streams[VK_AUDIO_STREAMS];
+static size_t audio_stream_count;
+
+void vk_emulator_queue_tone(float frequency, float seconds) {
+    if (queued_sound_count >= VK_AUDIO_QUEUE) return;
+    queued_sounds[queued_sound_count++] = (VkQueuedSound){frequency, seconds, NULL};
+}
+
+void vk_emulator_queue_sound(const char *wav_path) {
+    if (queued_sound_count >= VK_AUDIO_QUEUE || !wav_path) return;
+    char *copy = duplicate_text(wav_path);
+    if (copy) queued_sounds[queued_sound_count++] = (VkQueuedSound){0, 0, copy};
+}
+
+static void play_audio(const SDL_AudioSpec *spec, const void *data, int bytes) {
+    if (audio_stream_count >= VK_AUDIO_STREAMS) return;
+    SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, NULL, NULL);
+    if (!stream) return;
+    SDL_PutAudioStreamData(stream, data, bytes);
+    SDL_FlushAudioStream(stream);
+    SDL_ResumeAudioStreamDevice(stream);
+    audio_streams[audio_stream_count++] = stream;
+}
+
+/* Audio is best effort: a machine with no output device still runs the UI. */
+static void flush_queued_sounds(void) {
+    if (!queued_sound_count || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        for (size_t i = 0; i < queued_sound_count; i++) free(queued_sounds[i].path);
+        queued_sound_count = 0;
+        return;
+    }
+    for (size_t i = 0; i < queued_sound_count; i++) {
+        VkQueuedSound *sound = &queued_sounds[i];
+        if (sound->path) {
+            SDL_AudioSpec spec; Uint8 *buffer = NULL; Uint32 length = 0;
+            if (SDL_LoadWAV(sound->path, &spec, &buffer, &length)) {
+                play_audio(&spec, buffer, (int)length);
+                SDL_free(buffer);
+            }
+            free(sound->path);
+            continue;
+        }
+        const int rate = 44100;
+        int frames = (int)(sound->seconds * rate);
+        float *samples = frames > 0 ? malloc((size_t)frames * sizeof(float)) : NULL;
+        if (!samples) continue;
+        for (int n = 0; n < frames; n++) {
+            float t = (float)n / rate, fade = 1.0f - (float)n / frames;
+            samples[n] = 0.25f * fade * SDL_sinf(6.2831853f * sound->frequency * t);
+        }
+        SDL_AudioSpec spec = {SDL_AUDIO_F32, 1, rate};
+        play_audio(&spec, samples, frames * (int)sizeof(float));
+        free(samples);
+    }
+    queued_sound_count = 0;
+}
+
+static void close_audio(void) {
+    for (size_t i = 0; i < audio_stream_count; i++) SDL_DestroyAudioStream(audio_streams[i]);
+    audio_stream_count = 0;
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+}
+
 static VkEmulatorWidget *find_widget(VkEmulator *emulator, const char *id) {
     for (size_t index = 0; index < emulator->widget_count; index++)
         if (emulator->widgets[index].id && !strcmp(emulator->widgets[index].id, id))
@@ -171,6 +240,7 @@ void vk_emulator_destroy(VkEmulator *emulator) {
     if (!emulator) return;
     if (emulator->renderer) SDL_DestroyRenderer((SDL_Renderer *)emulator->renderer);
     if (emulator->window) SDL_DestroyWindow((SDL_Window *)emulator->window);
+    close_audio();
     if (emulator->renderer || emulator->window) SDL_Quit();
     for (size_t index = 0; index < emulator->widget_count; index++) {
         free(emulator->widgets[index].id);
@@ -1968,6 +2038,7 @@ int vk_emulator_wait(VkEmulator *emulator, VkEmulatorEvent *result,
         }
         emulator->window = window;
         emulator->renderer = renderer;
+        flush_queued_sounds();
         SDL_StartTextInput(window);
     }
     redraw(emulator);
@@ -2156,6 +2227,8 @@ int vk_emulator_wait(VkEmulator *emulator, VkEmulatorEvent *result,
 
 #else
 
+void vk_emulator_queue_tone(float frequency, float seconds) { (void)frequency; (void)seconds; }
+void vk_emulator_queue_sound(const char *wav_path) { (void)wav_path; }
 int vk_emulator_available(void) { return 0; }
 void vk_emulator_init(VkEmulator *emulator) {
     if (emulator) memset(emulator, 0, sizeof(*emulator));

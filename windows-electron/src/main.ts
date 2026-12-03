@@ -261,18 +261,18 @@ async function createProjectItem(
 }
 
 function runtimeExecutable(): string {
-  if (process.platform !== "win32") {
-    throw new Error("The bundled Vektkove runner is available only in the Windows app.");
-  }
+  const platform =
+    process.platform === "win32" ? "windows" :
+    process.platform === "linux" ? "linux" : null;
+  if (!platform) throw new Error("The bundled Vektkove runner is available only in the Windows and Linux apps.");
   const architecture =
-    process.arch === "arm64" ? "windows-arm64" :
-    process.arch === "x64" ? "windows-x64" : null;
-  if (!architecture) throw new Error(`Unsupported Windows architecture: ${process.arch}.`);
+    process.arch === "arm64" ? `${platform}-arm64` :
+    process.arch === "x64" ? `${platform}-x64` : null;
+  if (!architecture) throw new Error(`Unsupported architecture: ${process.arch}.`);
   const base = app.isPackaged
     ? process.resourcesPath
     : app.getAppPath();
-  const executable = path.join(base, "runtime", architecture, "vk.exe");
-  return executable;
+  return path.join(base, "runtime", architecture, platform === "windows" ? "vk.exe" : "vk");
 }
 
 async function temporarySource(

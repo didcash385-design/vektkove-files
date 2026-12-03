@@ -1598,7 +1598,7 @@ static int grow_ui_ids(char ***ids, int **types, int **callbacks, size_t *capaci
 }
 
 static int run_bytecode(const unsigned char *data, size_t length, Buffer *output, char *message, size_t size, size_t *ui_total, int emulate_ui) {
-    Instruction *code = NULL; size_t count = 0, ui_count = 0; int last_ui_op = 0;
+    Instruction *code = NULL; size_t count = 0, ui_count = 0; int last_ui_op = 0; char pending_ui_color[8] = {0};
     char **ui_ids = NULL; int *ui_id_types = NULL, *ui_id_callbacks = NULL; size_t ui_id_count = 0, ui_id_capacity = 0; int imported_ui = 0;
     int has_scene3d = 0, has_camera3d = 0, has_scene2d = 0, has_frame2d = 0, has_frame3d = 0, has_gravity2d = 0, has_gravity3d = 0;
     size_t frame_callback_start = SIZE_MAX, frame_callback_end = SIZE_MAX;
@@ -2863,6 +2863,7 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
             if (!resolve(ins->operands[0], &variables, &value, message, size)) goto done;
             int valid = value_is_text(&value) && value.text && strlen(value.text) == 7 && value.text[0] == '#';
             for (size_t digit = 1; valid && digit < 7; digit++) if (!isxdigit((unsigned char)value.text[digit])) valid = 0;
+            if (valid) memcpy(pending_ui_color, value.text, 8);
             value_clear(&value);
             if (!valid) { snprintf(message, size, "ui_color expects a #RRGGBB color."); goto done; }
             continue;
@@ -2893,6 +2894,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                 if (!named || !parts[s + 1].is_number || parts[s + 1].number < 0 || parts[s + 1].number > 127 || floor(parts[s + 1].number) != parts[s + 1].number ||
                         !parts[s + 2].is_number || parts[s + 2].number < 0.05 || parts[s + 2].number > 10) { snprintf(message, size, "Use piano or guitar, MIDI note 0 to 127, and duration 0.05 to 10 seconds."); good = 0; }
             }
+            if (good && emulate_ui && op == OP_UISOUND) vk_emulator_queue_sound(parts[0].text);
+            if (good && emulate_ui && op == OP_UINOTE)
+                vk_emulator_queue_tone(440.0f * powf(2.0f, ((float)parts[1].number - 69.0f) / 12.0f), (float)parts[2].number);
             for (size_t k = 0; k < ins->count; k++) value_clear(&parts[k]);
             if (!good) goto done;
             ui_count++; last_ui_op = op;
@@ -2922,7 +2926,9 @@ static int run_bytecode(const unsigned char *data, size_t length, Buffer *output
                     good = value_is_text(&parts[0]) && parts[0].text &&
                         vk_emulator_add_widget(&emulator, kind, parts[0].text,
                                 (float)parts[1].number, (float)parts[2].number,
-                                (float)parts[3].number, (float)parts[4].number, NULL);
+                                (float)parts[3].number, (float)parts[4].number,
+                                pending_ui_color[0] ? pending_ui_color : NULL);
+                    pending_ui_color[0] = 0;
                 }
                 if (!good && !message[0]) snprintf(message, size, "Could not create a UI element.");
             }

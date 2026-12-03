@@ -17,7 +17,28 @@ function verifyPE(file, machine, version) {
   }
 }
 
-if (require.main === module) {
+function verifyELF(file, machine, version) {
+  const buffer = fs.readFileSync(file);
+  if (buffer.length < 20 || buffer.toString("binary", 0, 4) !== "\x7fELF" || buffer[4] !== 2 ||
+      buffer.readUInt16LE(18) !== machine) {
+    throw new Error(`${file} has the wrong Linux architecture.`);
+  }
+  if (version && !buffer.includes(Buffer.from(`Vektkove ${version}\0`))) {
+    throw new Error(`${file} is not the expected Vektkove ${version} runner.`);
+  }
+}
+
+if (require.main === module && process.argv[3] === "linux") {
+  const source = process.argv[2];
+  for (const [architecture, machine] of [["linux-x64", 0x3e], ["linux-aarch64", 0xb7]]) {
+    const directory = path.join(source, architecture);
+    verifyELF(path.join(directory, "vk"), machine, "2.1.1");
+    verifyELF(path.join(directory, "libSDL3.so"), machine);
+    for (const name of ["python_runtime.py", "SDL3-LICENSE.txt"]) {
+      fs.accessSync(path.join(directory, name), fs.constants.R_OK);
+    }
+  }
+} else if (require.main === module) {
   const source = process.argv[2];
   if (!source) throw new Error("Provide the emulator runtime directory.");
   for (const [architecture, machine] of [["windows-x64", 0x8664], ["windows-arm64", 0xaa64]]) {
@@ -30,4 +51,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { verifyPE };
+module.exports = { verifyPE, verifyELF };

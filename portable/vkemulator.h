@@ -92,6 +92,9 @@ typedef struct {
 } VkEmulatorCollision;
 
 void vk_emulator_init(VkEmulator *emulator);
+/* Queue audio for playback once the emulator window opens. */
+void vk_emulator_queue_tone(float frequency, float seconds);
+void vk_emulator_queue_sound(const char *wav_path);
 int vk_emulator_available(void);
 void vk_emulator_destroy(VkEmulator *emulator);
 int vk_emulator_set_window(VkEmulator *emulator, const char *title, int width, int height);
