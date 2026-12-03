@@ -1,0 +1,45 @@
+# Vektkove 2.2 structured syntax
+total = 0
+for i in range(1, 6):
+    total += i
+end_for
+out $total
+
+n = 10; count = 0
+while n > 0 and count < 100:
+    n -= 3
+    count += 1
+    if n < 4:
+        break
+    end_if
+end_while
+out n; out count
+
+list items
+list_append items "a"
+list_append items "b"
+for item in $items
+    out $item
+end_for
+
+score = 85
+if score >= 90
+    out "A"
+elif score >= 80
+    out "B"
+else
+    out "C"
+end_if
+
+try
+    list_get x $items 9
+catch err
+    out "caught"
+end_try
+out (2 + 3) * 4 - 10 / 4
+for k in range(0, 10, 4)
+    if k == 4
+        continue
+    end_if
+    out $k
+end_for
