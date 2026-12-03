@@ -829,7 +829,12 @@ static int vkc_zstd_block(vkc_zctx *c, const uint8_t *p, size_t n, vkc_buf *o, s
     if (!n) return vkc_fail(o, "empty zstd block");
     int ltype = p[0] & 3, sf = (p[0] >> 2) & 3;
     uint8_t *lit = NULL; size_t lit_n = 0; int ok = 0;
-    size_t hdr = 0, regen = 0, comp = 0;
+    size_t hdr = 0, regen = 0, comp = 0, nseq = 0, lit_pos = 0;
+    int modes = 0;
+    vkc_fse *tables[3] = {&c->ll, &c->of, &c->ml};
+    int maxsym[3] = {35, 31, 52}, maxal[3] = {9, 8, 9};
+    vkc_rbs r;
+    uint32_t sll, sof, sml, bits;
     if (ltype <= 1) {
         if (sf == 0 || sf == 2) { hdr = 1; regen = p[0] >> 3; }
         else if (sf == 1) { hdr = 2; if (n < 2) goto fail; regen = (size_t)(p[0] >> 4) + ((size_t)p[1] << 4); }
@@ -865,17 +870,15 @@ static int vkc_zstd_block(vkc_zctx *c, const uint8_t *p, size_t n, vkc_buf *o, s
     }
     /* Sequences section */
     if (pos >= n) goto fail;
-    size_t nseq = p[pos++];
+    nseq = p[pos++];
     if (nseq == 0) { vkc_write(o, lit, lit_n); ok = !o->fail; goto done; }
     if (nseq >= 128) {
         if (nseq < 255) { if (pos >= n) goto fail; nseq = ((nseq - 128) << 8) + p[pos++]; }
         else { if (pos + 2 > n) goto fail; nseq = (size_t)p[pos] + ((size_t)p[pos + 1] << 8) + 0x7F00; pos += 2; }
     }
     if (pos >= n) goto fail;
-    int modes = p[pos++];
+    modes = p[pos++];
     if (modes & 3) goto fail;
-    vkc_fse *tables[3] = {&c->ll, &c->of, &c->ml};
-    int maxsym[3] = {35, 31, 52}, maxal[3] = {9, 8, 9};
     for (int t = 0; t < 3; t++) {
         int mode = (modes >> (6 - 2 * t)) & 3;
         if (mode == 0) { if (!vkc_fse_set_predefined(tables[t], t)) goto fail; }
@@ -887,10 +890,8 @@ static int vkc_zstd_block(vkc_zctx *c, const uint8_t *p, size_t n, vkc_buf *o, s
             pos += (size_t)used;
         } else if (!tables[t]->valid) goto fail;
     }
-    vkc_rbs r; if (pos >= n || !vkc_rbs_init(&r, p + pos, n - pos)) goto fail;
-    uint32_t sll, sof, sml, bits;
+    if (pos >= n || !vkc_rbs_init(&r, p + pos, n - pos)) goto fail;
     if (!vkc_rbs_read(&r, c->ll.al, &sll) || !vkc_rbs_read(&r, c->of.al, &sof) || !vkc_rbs_read(&r, c->ml.al, &sml)) goto fail;
-    size_t lit_pos = 0;
     for (size_t i = 0; i < nseq; i++) {
         int ofc = c->of.e[sof].sym, mlc = c->ml.e[sml].sym, llc = c->ll.e[sll].sym;
         if (ofc > 31) goto fail;

@@ -1,31 +1,49 @@
 CC = clang
+CXX = clang++
 CFLAGS = -arch x86_64 -arch arm64 -mmacosx-version-min=11.0 -fobjc-arc -Wall -Wextra -Werror
 APP = Vektkove.app/Contents/MacOS/Vektkove
 LAUNCHER = VektkoveLauncher.app/Contents/MacOS/VektkoveLauncher
 
 .PHONY: all test portable-test ai-test vkport-emulator emulator-test emulator-integration-test
 SODIUM = deps/sodium-mac
-AI_SRC = portable/vkai.c portable/vkjson.c portable/vkpy.c portable/vklang.c
-AI_DEPS = portable/vkai.h portable/vkpy.h portable/vklang.h third_party/cjson/cJSON.h third_party/cjson/cJSON.c third_party/cjson/LICENSE
-CRYPTO_SRC = portable/vkcrypto.c
+AI_SRC = portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp portable/vklang.cpp
+AI_DEPS = portable/vkcompat.h portable/vkai.h portable/vkpy.h portable/vklang.h third_party/cjson/cJSON.h third_party/cjson/cJSON.c third_party/cjson/LICENSE
+CRYPTO_SRC = portable/vkcrypto.cpp
 CRYPTO_DEPS = portable/vkcrypto.h
-NATIVE_SRC = portable/vknative.c
+NATIVE_SRC = portable/vknative.cpp
 NATIVE_DEPS = portable/vknative.h portable/vknative_abi.h
-MODULE_SRC = portable/vkmodules.c
-MODULE_DEPS = portable/vkmodules.h
-PACKAGE_SRC = portable/vkpackage.c
+MODULE_SRC = portable/vkmodules.cpp portable/vkblocks.cpp
+MODULE_DEPS = portable/vkmodules.h portable/vkblocks.h portable/vkcompat.h
+PACKAGE_SRC = portable/vkpackage.cpp
 PACKAGE_DEPS = portable/vkpackage.h
-PYTHON_SRC = portable/vkpython.c
+PYTHON_SRC = portable/vkpython.cpp
 PYTHON_DEPS = portable/vkpython.h portable/python_runtime.py
-EMULATOR_SRC = portable/vkemulator.c
+EMULATOR_SRC = portable/vkemulator.cpp
 SDL3_PREFIX ?=
+CXXWARN = -Wall -Wextra -Werror -Wno-missing-field-initializers -Wno-missing-braces
+CXXFLAGS = -std=c++17 -arch x86_64 -arch arm64 -mmacosx-version-min=11.0 $(CXXWARN) -O1 -pthread -I$(SODIUM)/include -Iportable
+CORE_SRC = $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC)
+PLAIN_OBJ = $(patsubst portable/%.cpp,build/plain/%.o,$(CORE_SRC) $(EMULATOR_SRC) portable/vkport.cpp)
+SDL_OBJ = $(patsubst portable/%.cpp,build/sdl/%.o,$(CORE_SRC) $(EMULATOR_SRC) portable/vkport.cpp)
+MAC_OBJ = $(patsubst portable/%.cpp,build/plain/%.o,$(AI_SRC) $(NATIVE_SRC) $(MODULE_SRC))
+VK_OBJ = $(patsubst portable/%.cpp,build/plain/%.o,$(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC))
+ALL_HEADERS = $(wildcard portable/*.h third_party/cjson/*.h third_party/cjson/*.c)
+
+build/plain/%.o: portable/%.cpp $(ALL_HEADERS) Makefile
+	@mkdir -p build/plain
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+
+build/sdl/%.o: portable/%.cpp $(ALL_HEADERS) Makefile
+	@test -n "$(SDL3_PREFIX)" || { echo "Set SDL3_PREFIX to an SDL3 development installation." >&2; exit 1; }
+	@mkdir -p build/sdl
+	$(CXX) $(CXXFLAGS) -O2 -DVK_USE_SDL3 -I$(SDL3_PREFIX)/include -c $< -o $@
 all: $(APP) $(LAUNCHER) vk vkport
 
 $(SODIUM)/lib/libsodium.a:
 	portable/build-sodium.sh mac
 
 portable-test: vk $(SODIUM)/lib/libsodium.a
-	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -pthread -fsanitize=address,undefined -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -lm -o /tmp/vkport-test
+	$(CXX) -std=c++17 $(CXXWARN) -O1 -pthread -fsanitize=address,undefined -I$(SODIUM)/include -Iportable portable/vkport.cpp $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -lm -o /tmp/vkport-test
 	sh portable/emulator_cli_test.sh /tmp/vkport-test
 	portable/difftest.sh /tmp/vkport-test
 	python3 portable/fuzz.py /tmp/vkport-test 300 7
@@ -50,10 +68,10 @@ portable-test: vk $(SODIUM)/lib/libsodium.a
 	@test "`./vk keywords | wc -l | tr -d ' '`" = "`/tmp/vkport-test keyword-count`"
 
 ai-test: vk vkport
-	$(CC) -std=c11 -Wall -Wextra -Werror -O1 -fsanitize=address,undefined $(AI_SRC) portable/ai_test.c -o /tmp/vektkove-ai-test
+	$(CXX) -std=c++17 $(CXXWARN) -O1 -Iportable -fsanitize=address,undefined $(AI_SRC) portable/ai_test.cpp -o /tmp/vektkove-ai-test
 	node portable/ai_integration_test.mjs /tmp/vektkove-ai-test ./vk ./vkport
 
-$(APP): $(LAUNCHER) VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE Info.plist Makefile
+$(APP): $(LAUNCHER) VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE Info.plist Makefile $(MAC_OBJ)
 	mkdir -p Vektkove.app/Contents/MacOS
 	mkdir -p Vektkove.app/Contents/Resources
 	mkdir -p Vektkove.app/Contents/Helpers
@@ -62,38 +80,38 @@ $(APP): $(LAUNCHER) VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS
 	cp Info.plist Vektkove.app/Contents/Info.plist
 	cp third_party/mini3d/LICENSE Vektkove.app/Contents/Resources/Mini3D-LICENSE.txt
 	cp third_party/cjson/LICENSE Vektkove.app/Contents/Resources/cJSON-LICENSE.txt
-	$(CC) $(CFLAGS) -framework Cocoa -framework AVFoundation -framework QuartzCore -framework UniformTypeIdentifiers -framework ModelIO VKEngine.m Vektkove.m $(AI_SRC) $(NATIVE_SRC) $(MODULE_SRC) -o "$@"
+	$(CC) $(CFLAGS) -framework Cocoa -framework AVFoundation -framework QuartzCore -framework UniformTypeIdentifiers -framework ModelIO VKEngine.m Vektkove.m $(MAC_OBJ) -lc++ -o "$@"
 
-$(LAUNCHER): VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE LauncherInfo.plist Makefile
+$(LAUNCHER): VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) Vektkove.m third_party/mini3d/mini3d.c third_party/mini3d/LICENSE LauncherInfo.plist Makefile $(MAC_OBJ)
 	mkdir -p VektkoveLauncher.app/Contents/MacOS
 	mkdir -p VektkoveLauncher.app/Contents/Resources
 	cp LauncherInfo.plist VektkoveLauncher.app/Contents/Info.plist
 	cp third_party/mini3d/LICENSE VektkoveLauncher.app/Contents/Resources/Mini3D-LICENSE.txt
 	cp third_party/cjson/LICENSE VektkoveLauncher.app/Contents/Resources/cJSON-LICENSE.txt
-	$(CC) $(CFLAGS) -DVEKTKOVE_LAUNCHER -framework Cocoa -framework AVFoundation -framework QuartzCore -framework UniformTypeIdentifiers -framework ModelIO VKEngine.m Vektkove.m $(AI_SRC) $(NATIVE_SRC) $(MODULE_SRC) -o "$@"
+	$(CC) $(CFLAGS) -DVEKTKOVE_LAUNCHER -framework Cocoa -framework AVFoundation -framework QuartzCore -framework UniformTypeIdentifiers -framework ModelIO VKEngine.m Vektkove.m $(MAC_OBJ) -lc++ -o "$@"
 
-vk: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) vk.m Makefile $(SODIUM)/lib/libsodium.a
-	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include -framework Foundation VKEngine.m vk.m $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(SODIUM)/lib/libsodium.a -o "$@"
+vk: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) vk.m Makefile $(SODIUM)/lib/libsodium.a $(VK_OBJ)
+	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include -framework Foundation VKEngine.m vk.m $(VK_OBJ) $(SODIUM)/lib/libsodium.a -lc++ -o "$@"
 
-vkport: portable/vkport.c portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) $(EMULATOR_SRC) portable/vkemulator.h Makefile $(SODIUM)/lib/libsodium.a
-	$(CC) $(CFLAGS) -pthread -I$(SODIUM)/include portable/vkport.c $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -lm -o "$@"
+vkport: portable/vkport.cpp portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) $(EMULATOR_SRC) portable/vkemulator.h Makefile $(SODIUM)/lib/libsodium.a $(PLAIN_OBJ)
+	$(CXX) $(CXXFLAGS) $(PLAIN_OBJ) $(SODIUM)/lib/libsodium.a -lm -o "$@"
 
-vkport-emulator: portable/vkport.c portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) $(EMULATOR_SRC) portable/vkemulator.h Makefile $(SODIUM)/lib/libsodium.a
+vkport-emulator: portable/vkport.cpp portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(CRYPTO_SRC) $(CRYPTO_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) $(PACKAGE_SRC) $(PACKAGE_DEPS) $(PYTHON_SRC) $(PYTHON_DEPS) $(EMULATOR_SRC) portable/vkemulator.h Makefile $(SODIUM)/lib/libsodium.a $(SDL_OBJ)
 	@test -n "$(SDL3_PREFIX)" || { echo "Set SDL3_PREFIX to an SDL3 development installation." >&2; exit 1; }
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -DVK_USE_SDL3 -pthread -I$(SODIUM)/include -I$(SDL3_PREFIX)/include portable/vkport.c $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -lm -o "$@"
+	$(CXX) $(CXXFLAGS) $(SDL_OBJ) $(SODIUM)/lib/libsodium.a -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -lm -o "$@"
 
-emulator-test: $(EMULATOR_SRC) portable/vkemulator.h portable/vkemulator_test.c
+emulator-test: $(EMULATOR_SRC) portable/vkemulator.h portable/vkemulator_test.cpp
 	@test -n "$(SDL3_PREFIX)" || { echo "Set SDL3_PREFIX to an SDL3 development installation." >&2; exit 1; }
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -DVK_USE_SDL3 -I$(SDL3_PREFIX)/include portable/vkemulator.c portable/vkemulator_test.c -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -o /tmp/vkemulator-test
+	$(CXX) -std=c++17 -O2 $(CXXWARN) -Iportable -DVK_USE_SDL3 -I$(SDL3_PREFIX)/include portable/vkemulator.cpp portable/vkemulator_test.cpppp -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -o /tmp/vkemulator-test
 	SDL_VIDEODRIVER=dummy /tmp/vkemulator-test
 
-emulator-integration-test: $(EMULATOR_SRC) portable/vkemulator.h portable/vkport_emulator_test.c portable/triangle.obj $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(SODIUM)/lib/libsodium.a
+emulator-integration-test: $(EMULATOR_SRC) portable/vkemulator.h portable/vkport_emulator_test.cpp portable/triangle.obj $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(SODIUM)/lib/libsodium.a
 	@test -n "$(SDL3_PREFIX)" || { echo "Set SDL3_PREFIX to an SDL3 development installation." >&2; exit 1; }
-	$(CC) -std=c11 -O2 -Wall -Wextra -Werror -DVK_USE_SDL3 -pthread -Ideps/sodium-mac/include -I$(SDL3_PREFIX)/include portable/vkport_emulator_test.c $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -lm -o /tmp/vkport-emulator-test
+	$(CXX) -std=c++17 -O2 $(CXXWARN) -Iportable -DVK_USE_SDL3 -pthread -Ideps/sodium-mac/include -I$(SDL3_PREFIX)/include portable/vkport_emulator_test.cpp $(AI_SRC) $(CRYPTO_SRC) $(NATIVE_SRC) $(MODULE_SRC) $(PACKAGE_SRC) $(PYTHON_SRC) $(EMULATOR_SRC) $(SODIUM)/lib/libsodium.a -L$(SDL3_PREFIX)/lib -Wl,-rpath,$(SDL3_PREFIX)/lib -lSDL3 -lm -o /tmp/vkport-emulator-test
 	SDL_VIDEODRIVER=dummy /tmp/vkport-emulator-test
 
-engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) engine_test.m Makefile
-	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(AI_SRC) $(NATIVE_SRC) $(MODULE_SRC) -o "$@"
+engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NATIVE_SRC) $(NATIVE_DEPS) $(MODULE_SRC) $(MODULE_DEPS) engine_test.m Makefile $(MAC_OBJ)
+	$(CC) $(CFLAGS) -framework Foundation VKEngine.m engine_test.m $(MAC_OBJ) -lc++ -o "$@"
 
 test: all engine_test
 	@test "`./vk --version`" = "Vektkove 2.1.1"

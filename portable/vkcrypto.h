@@ -1,6 +1,10 @@
 #ifndef VKCRYPTO_H
 #define VKCRYPTO_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -16,5 +20,9 @@ int vk_bytecode_decrypt(const unsigned char *encrypted, size_t encrypted_length,
         const unsigned char key[VK_BYTECODE_KEYBYTES], unsigned char **bytecode, size_t *bytecode_length,
         char *error, size_t error_size);
 void vk_bytecode_clear(void *data, size_t length);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

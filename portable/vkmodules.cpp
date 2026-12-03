@@ -3,11 +3,13 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 #include "vkmodules.h"
+#include "vkblocks.h"
 
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 
 #ifdef _WIN32
 #include <direct.h>
@@ -186,7 +188,25 @@ static char *relative_path(const char *importer, const char *name) {
     return joined;
 }
 
+static int expand_text(Expansion *expansion, const char *path, const char *source, size_t length,
+        const size_t *line_map, size_t line_map_count);
+
 static int expand_file(Expansion *expansion, const char *path, const char *source, size_t length) {
+    char *flat = NULL;
+    size_t flat_length = 0, *line_map = NULL, line_map_count = 0;
+    char message[256];
+    if (!vk_blocks_desugar(source, length, &flat, &flat_length, &line_map, &line_map_count, message, sizeof(message))) {
+        snprintf(expansion->error, expansion->error_size, "%s:%zu: %s", path, line_map_count, message);
+        return 0;
+    }
+    int ok = expand_text(expansion, path, flat, flat_length, line_map, line_map_count);
+    free(flat);
+    free(line_map);
+    return ok;
+}
+
+static int expand_text(Expansion *expansion, const char *path, const char *source, size_t length,
+        const size_t *line_map, size_t line_map_count) {
     char **grown_stack;
     if (expansion->depth >= VK_MODULE_MAX_DEPTH) {
         snprintf(expansion->error, expansion->error_size, "%s: import nesting exceeds %d files.",
@@ -200,8 +220,9 @@ static int expand_file(Expansion *expansion, const char *path, const char *sourc
     }
     expansion->stack = grown_stack;
     expansion->stack[expansion->depth++] = (char *)path;
-    size_t start = 0, line_number = 1;
+    size_t start = 0, line_index = 0, line_number = 1;
     while (start < length) {
+        if (line_index < line_map_count) line_number = line_map[line_index];
         size_t end = start;
         while (end < length && source[end] != '\n' && source[end] != '\r') end++;
         char *alias = NULL, *library = NULL;
@@ -243,7 +264,7 @@ static int expand_file(Expansion *expansion, const char *path, const char *sourc
                 if (source[end++] == '\n') break;
             }
             start = end;
-            line_number++;
+            line_index++;
             continue;
         }
         char *name = NULL;
@@ -346,7 +367,7 @@ static int expand_file(Expansion *expansion, const char *path, const char *sourc
             if (source[end++] == '\n') break;
         }
         start = end;
-        line_number++;
+        line_index++;
     }
     expansion->depth--;
     return 1;

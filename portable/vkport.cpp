@@ -30,6 +30,7 @@
 #include "vkemulator.h"
 #include "../third_party/cjson/cJSON.h"
 #include "../third_party/cjson/cJSON.h"
+#include "vkcompat.h"
 #define VK_VERSION "2.1.1"
 #ifdef _WIN32
 #define strcasecmp _stricmp
@@ -601,7 +602,7 @@ static cJSON *canonical_json_copy(const cJSON *value) {
     if (!cJSON_IsObject(value)) return cJSON_Duplicate(value, 0);
     size_t count = 0;
     for (const cJSON *item = value->child; item; item = item->next) count++;
-    const cJSON **items = count ? malloc(count * sizeof(*items)) : NULL;
+    const cJSON **items = count ? (const cJSON **)malloc(count * sizeof(*items)) : NULL;
     if (count && !items) return NULL;
     size_t index = 0;
     for (const cJSON *item = value->child; item; item = item->next) items[index++] = item;
@@ -1264,8 +1265,8 @@ static int run_collection_instruction(int opcode, const Instruction *ins, Variab
     cJSON *collection = NULL;
     int good = 0, map_operation = opcode == OP_MAPSET || opcode == OP_MAPGET || opcode == OP_MAPREMOVE || opcode == OP_MAPHAS;
     const char *name = ins->operands[0];
-    if (!valid_name(name)) { snprintf(message, size, "Invalid variable name."); goto cleanup; }
     int mutating = opcode == OP_LISTAPPEND || opcode == OP_LISTSET || opcode == OP_LISTREMOVE || opcode == OP_MAPSET || opcode == OP_MAPREMOVE;
+    if (!valid_name(name)) { snprintf(message, size, "Invalid variable name."); goto cleanup; }
     if (mutating) {
         Variable *target = find_variable(variables, name);
         if (!target || (map_operation ? !target->value.is_map : !target->value.is_list)) {
@@ -1452,7 +1453,7 @@ static void vk_game_socket_close(VkSocket socket) {
 }
 
 static int vk_game_send_all(VkSocket socket, const void *buffer, size_t length) {
-    const unsigned char *bytes = buffer;
+    const unsigned char *bytes = (const unsigned char *)buffer;
     while (length) {
 #ifdef _WIN32
         int sent = send(socket, (const char *)bytes, (int)length, 0);
@@ -1467,7 +1468,7 @@ static int vk_game_send_all(VkSocket socket, const void *buffer, size_t length) 
 }
 
 static int vk_game_recv_all(VkSocket socket, void *buffer, size_t length) {
-    unsigned char *bytes = buffer;
+    unsigned char *bytes = (unsigned char *)buffer;
     while (length) {
 #ifdef _WIN32
         int received = recv(socket, (char *)bytes, (int)length, 0);
@@ -3399,7 +3400,7 @@ static void vk_socket_shutdown(VkSocket socket) {
 #endif
 }
 static int vk_send_all(VkSocket socket, const void *buffer, size_t length) {
-    const char *bytes = buffer;
+    const char *bytes = (const char *)buffer;
     while (length) {
 #ifdef _WIN32
         int sent = send(socket, bytes, (int)(length > INT_MAX ? INT_MAX : length), 0);
@@ -3413,7 +3414,7 @@ static int vk_send_all(VkSocket socket, const void *buffer, size_t length) {
     return 1;
 }
 static int vk_recv_all(VkSocket socket, void *buffer, size_t length) {
-    char *bytes = buffer;
+    char *bytes = (char *)buffer;
     size_t received = 0;
     while (received < length) {
 #ifdef _WIN32
@@ -3473,13 +3474,13 @@ static void vk_chat_receive_loop(VkChatReceiver *receiver) {
 }
 #ifdef _WIN32
 static DWORD WINAPI vk_chat_receiver_thread(LPVOID context) {
-    VkChatReceiver *receiver = context;
+    VkChatReceiver *receiver = (VkChatReceiver *)context;
     vk_chat_receive_loop(receiver);
     return 0;
 }
 #else
 static void *vk_chat_receiver_thread(void *context) {
-    VkChatReceiver *receiver = context;
+    VkChatReceiver *receiver = (VkChatReceiver *)context;
     vk_chat_receive_loop(receiver);
     return NULL;
 }
@@ -3617,6 +3618,7 @@ static int vk_chat_session(VkSocket socket, int server, const char *passphrase) 
         fprintf(stderr, "Could not derive the VKLINK encryption key.\n");
         goto finish;
     }
+    {
     const char *send_label = server ? s2c : c2s;
     const char *receive_label = server ? c2s : s2c;
     if (crypto_generichash(send_key, sizeof(send_key), (const unsigned char *)send_label, strlen(send_label), master, sizeof(master)) != 0 ||
@@ -3694,6 +3696,7 @@ static int vk_chat_session(VkSocket socket, int server, const char *passphrase) 
 #else
     pthread_join(thread, NULL);
 #endif
+    }
 finish:
     vk_socket_close(socket);
     sodium_memzero(master, sizeof(master));

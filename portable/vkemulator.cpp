@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "vkcompat.h"
 
 #ifdef VK_USE_SDL3
 #define SDL_MAIN_HANDLED
@@ -74,7 +75,7 @@ static void flush_queued_sounds(void) {
         }
         const int rate = 44100;
         int frames = (int)(sound->seconds * rate);
-        float *samples = frames > 0 ? malloc((size_t)frames * sizeof(float)) : NULL;
+        float *samples = frames > 0 ? (float *)malloc((size_t)frames * sizeof(float)) : NULL;
         if (!samples) continue;
         for (int n = 0; n < frames; n++) {
             float t = (float)n / rate, fade = 1.0f - (float)n / frames;
@@ -1049,7 +1050,7 @@ int vk_emulator_add_widget(VkEmulator *emulator, VkEmulatorKind kind, const char
         emulator->widgets = grown;
         emulator->widget_capacity = capacity;
     }
-    VkEmulatorWidget widget = {0};
+    VkEmulatorWidget widget = {};
     widget.kind = kind;
     widget.text = duplicate_text(text);
     widget.value = duplicate_text("");
@@ -1744,7 +1745,7 @@ typedef struct {
 } VkEmulatorDrawTriangle;
 
 static int compare_draw_triangles(const void *first, const void *second) {
-    const VkEmulatorDrawTriangle *a = first, *b = second;
+    const VkEmulatorDrawTriangle *a = (const VkEmulatorDrawTriangle *)first, *b = (const VkEmulatorDrawTriangle *)second;
     return (a->depth < b->depth) - (a->depth > b->depth);
 }
 
@@ -1997,7 +1998,7 @@ static double frame_delta(VkEmulator *emulator) {
 }
 
 static void redraw(VkEmulator *emulator) {
-    SDL_Renderer *renderer = emulator->renderer;
+    SDL_Renderer *renderer = (SDL_Renderer *)emulator->renderer;
     SDL_SetRenderDrawColor(renderer, 245, 247, 250, 255);
     SDL_RenderClear(renderer);
     for (size_t index = 0; index < emulator->widget_count; index++) {

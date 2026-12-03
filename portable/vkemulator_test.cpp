@@ -4,6 +4,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include "vkcompat.h"
 
 int main(void) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {

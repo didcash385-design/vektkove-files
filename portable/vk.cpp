@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 
 typedef struct { char *name; char *text; double number; int numeric; } Variable;
 typedef struct { unsigned char opcode; size_t count; char **operands; } Instruction;

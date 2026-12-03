@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sodium.h>
+#include "vkcompat.h"
 
 #ifdef _WIN32
 #include <io.h>

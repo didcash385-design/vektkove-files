@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 
 int main(void) {
     VKAIContext context;

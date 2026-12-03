@@ -74,12 +74,12 @@ fi
 
 case "$target" in
     linux-*)
-        "${CC:-cc}" -std=c11 -O2 -Wall -Wextra -Werror \
+        "${CXX:-c++}" -std=c++17 -static-libstdc++ -static-libgcc -Wno-missing-field-initializers -Wno-missing-braces -O2 -Wall -Wextra -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$sodium_target"/include -I"$SDL3_PREFIX/include" \
-            portable/vkport.c portable/vkai.c portable/vkjson.c portable/vkpy.c \
-            portable/vklang.c portable/vkcrypto.c portable/vknative.c portable/vkmodules.c \
-            portable/vkpackage.c portable/vkpython.c portable/vkemulator.c \
+            portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
+            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp \
+            portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp \
             deps/sodium-"$sodium_target"/lib/libsodium.a "$sdl_library" \
             -L"$SDL3_PREFIX/lib" -Wl,-rpath,'$ORIGIN' -ldl -pthread -lm \
             -o "$out/$output"
@@ -88,12 +88,12 @@ case "$target" in
         cp -L "$runtime" "$out/libSDL3.so"
         ;;
     windows-*)
-        "$ZIG" cc -target "$zig_target" -std=c11 -O2 -s -Wall -Wextra -Werror \
+        "$ZIG" c++ -target "$zig_target" -std=c++17 -Wno-missing-field-initializers -Wno-missing-braces -O2 -s -Wall -Wextra -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$target"/include -I"$SDL3_PREFIX/include" \
-            portable/vkport.c portable/vkai.c portable/vkjson.c portable/vkpy.c \
-            portable/vklang.c portable/vkcrypto.c portable/vknative.c portable/vkmodules.c \
-            portable/vkpackage.c portable/vkpython.c portable/vkemulator.c \
+            portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
+            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp \
+            portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp \
             deps/sodium-"$target"/lib/libsodium.a -L"$SDL3_PREFIX/lib" \
             "$sdl_library" -lws2_32 -lm \
             -o "$out/$output"

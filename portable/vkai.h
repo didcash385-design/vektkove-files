@@ -1,6 +1,10 @@
 #ifndef VKAI_H
 #define VKAI_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stddef.h>
 
 
@@ -26,5 +30,9 @@ int vk_ai_add_topic(VKAIContext *context, const char *topic, char *error, size_t
 int vk_ai_train(VKAIContext *context, const char *mode, const char *value, char *error, size_t error_size);
 char *vk_ai_ask(const VKAIContext *context, const char *question, char *error, size_t error_size);
 void vk_ai_clear(VKAIContext *context);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

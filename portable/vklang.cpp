@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 
 typedef struct {
     char *data;

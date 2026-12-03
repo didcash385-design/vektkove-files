@@ -66,7 +66,7 @@ def corpus():
     samples.append(b"A" * 200000)
     samples.append((b"the quick brown fox jumps over the lazy dog. " * 3000))
     here = os.path.dirname(os.path.abspath(__file__))
-    for name in ("vkport.c", "vkcodec.h", "../VKEngine.m", "../MANUAL.md"):
+    for name in ("vkport.cpp", "vkcodec.h", "../VKEngine.m", "../MANUAL.md"):
         try:
             with open(os.path.join(here, name), "rb") as handle:
                 samples.append(handle.read())

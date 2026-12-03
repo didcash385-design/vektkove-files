@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 #ifdef _WIN32
 #include <io.h>
 #include <wchar.h>
@@ -66,11 +67,12 @@ int vk_ai_set_api_key(VKAIContext *context, const char *key, char *error, size_t
 
 char *vk_ai_code_tree(const unsigned char *bytecode, size_t length, const char *source, char *error, size_t error_size) {
     if (length < 4 || memcmp(bytecode, "VK01", 4)) { snprintf(error, error_size, "Invalid Vektkove bytecode."); return NULL; }
+    size_t position = 4;
+    char *result = NULL;
     cJSON *root = cJSON_CreateObject();
     cJSON *instructions = root ? cJSON_AddArrayToObject(root, "instructions") : NULL;
     if (!root || !instructions || !cJSON_AddStringToObject(root, "format", "vektkove-instruction-tree-v1") ||
         !cJSON_AddStringToObject(root, "source", source) || !cJSON_AddNumberToObject(root, "syntax_reward", 1)) goto fail;
-    size_t position = 4;
     while (position < length) {
         if (length - position < 2) goto fail;
         unsigned opcode = bytecode[position++], count = bytecode[position++];
@@ -96,7 +98,7 @@ char *vk_ai_code_tree(const unsigned char *bytecode, size_t length, const char *
             if (!ok) goto fail;
         }
     }
-    char *result = cJSON_PrintUnformatted(root);
+    result = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
     if (!result) snprintf(error, error_size, "Could not export instruction tree.");
     return result;
@@ -222,7 +224,7 @@ static int vk_ai_run_curl(FILE *input, FILE *output) {
                 posix_spawn_file_actions_adddup2(&actions, fileno(output), STDOUT_FILENO) == 0 &&
                 posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0;
     pid_t child = 0;
-    char *arguments[] = {"curl", "--disable", "--config", "-", NULL};
+    char *arguments[] = {(char *)"curl", (char *)"--disable", (char *)"--config", (char *)"-", NULL};
     int spawned = ready ? posix_spawnp(&child, "curl", &actions, NULL, arguments, environ) : -1;
     posix_spawn_file_actions_destroy(&actions);
     if (spawned != 0) return -1;

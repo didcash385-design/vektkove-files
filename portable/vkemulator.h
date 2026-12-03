@@ -1,6 +1,10 @@
 #ifndef VKEMULATOR_H
 #define VKEMULATOR_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -154,5 +158,9 @@ int vk_emulator_step_2d(VkEmulator *emulator, double delta_time,
 void vk_emulator_enable_frames(VkEmulator *emulator);
 int vk_emulator_wait(VkEmulator *emulator, VkEmulatorEvent *event,
         char *error, size_t error_size);
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

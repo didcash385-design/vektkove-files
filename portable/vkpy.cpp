@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "vkcompat.h"
 
 typedef struct {
     char *data;
@@ -513,23 +514,23 @@ static int parse_expression(Expression *expression, int minimum_precedence, Expr
         remember_kind(expression->translator, temporary, result->kind);
     } else if (!parse_primary(expression, result)) return 0;
     while (expression->position < expression->count) {
-        const char *operator = expression->tokens[expression->position].text;
-        int level = precedence(operator);
+        const char *op_text = expression->tokens[expression->position].text;
+        int level = precedence(op_text);
         if (level < minimum_precedence || !level) break;
         expression->position++;
         ExprValue right;
-        int next_minimum = level + (strcmp(operator, "**") ? 1 : 0);
+        int next_minimum = level + (strcmp(op_text, "**") ? 1 : 0);
         if (!parse_expression(expression, next_minimum, &right)) return 0;
-        if (level == 3 && strcmp(operator, "==") && strcmp(operator, "!=") &&
+        if (level == 3 && strcmp(op_text, "==") && strcmp(op_text, "!=") &&
                 (result->kind == 1 || right.kind == 1))
             return fail(expression->translator, "Line %zu: ordering text values is unsupported.", expression->translator->line_number);
-        if (!strcmp(operator, "+") && result->kind == 1 && right.kind == 1) {
+        if (!strcmp(op_text, "+") && result->kind == 1 && right.kind == 1) {
             if (!emit(expression->translator, "concat %s $%s", result->name, right.name)) return 0;
             result->kind = 1;
             remember_kind(expression->translator, result->name, result->kind);
             continue;
         }
-        const char *command = operation_name(operator);
+        const char *command = operation_name(op_text);
         if (!command || !emit(expression->translator, "set %s $%s", result->name, result->name) ||
                 !emit(expression->translator, "%s %s $%s", command, result->name, right.name)) return 0;
         result->kind = 0;

@@ -1,8 +1,9 @@
 #define main vkport_cli_main
-#include "vkport.c"
+#include "vkport.cpp"
 #undef main
 
 #include <SDL3/SDL.h>
+#include "vkcompat.h"
 
 static int queue_game_events(void *userdata) {
     (void)userdata;
