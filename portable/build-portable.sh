@@ -14,7 +14,7 @@ build() {  # name target output [extra flags]
   mkdir -p "dist/$name"
   native_link=""
   case "$name" in linux-*) native_link="-ldl" ;; esac
-  "$ZIG" c++ -target "$target" -std=c++17 -Wno-missing-field-initializers -Wno-missing-braces -O2 -s -Wall -Wextra -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
+  "$ZIG" c++ -target "$target" -std=c++17 -O2 -s -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
   echo "built dist/$name/$output"
 }
 

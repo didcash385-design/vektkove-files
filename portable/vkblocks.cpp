@@ -558,7 +558,7 @@ static int start_for(Ctx *c, const char *rest) {
             const char *begin = count > 1 ? values[0] : "0";
             const char *finish = count > 1 ? values[1] : values[0];
             const char *step = count > 2 ? values[2] : "1";
-            char step_ref[64];
+            char step_ref[48];
             if (step[0] == '$') {
                 snprintf(step_ref, sizeof(step_ref), "__vk%u_s", id);
                 ok = emit(c, "set %s %s", step_ref, step);

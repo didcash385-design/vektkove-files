@@ -74,7 +74,7 @@ fi
 
 case "$target" in
     linux-*)
-        "${CXX:-c++}" -std=c++17 -static-libstdc++ -static-libgcc -Wno-missing-field-initializers -Wno-missing-braces -O2 -Wall -Wextra -Werror \
+        "${CXX:-c++}" -std=c++17 -static-libstdc++ -static-libgcc -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$sodium_target"/include -I"$SDL3_PREFIX/include" \
             portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
@@ -88,7 +88,7 @@ case "$target" in
         cp -L "$runtime" "$out/libSDL3.so"
         ;;
     windows-*)
-        "$ZIG" c++ -target "$zig_target" -std=c++17 -Wno-missing-field-initializers -Wno-missing-braces -O2 -s -Wall -Wextra -Werror \
+        "$ZIG" c++ -target "$zig_target" -std=c++17 -O2 -s -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$target"/include -I"$SDL3_PREFIX/include" \
             portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
