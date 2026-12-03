@@ -1628,7 +1628,7 @@ int vk_emulator_step_3d(VkEmulator *emulator, double delta_time,
                         (float)((double)(now - second->spin_start_ns) /
                         1000000000.0 * 6.283185307 /
                                 second->spin_period) : 0;
-                VkEmulatorVector3 normal;
+                VkEmulatorVector3 normal = {0, 0, 0};
                 float penetration = 0;
                 if (!detect_3d_collision(first, second, first_angle,
                         second_angle, &normal, &penetration))
