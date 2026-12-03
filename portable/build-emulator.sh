@@ -83,6 +83,8 @@ case "$target" in
             deps/sodium-"$sodium_target"/lib/libsodium.a "$sdl_library" \
             -L"$SDL3_PREFIX/lib" -Wl,-rpath,'$ORIGIN' -ldl -pthread -lm \
             -o "$out/$output"
+        # The binary records the SONAME libSDL3.so.0, so ship the library under that name too.
+        cp -L "$runtime" "$out/libSDL3.so.0"
         cp -L "$runtime" "$out/libSDL3.so"
         ;;
     windows-*)
