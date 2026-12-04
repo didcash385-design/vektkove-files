@@ -1,0 +1,34 @@
+{
+  "name": "vektkove-file-studio",
+  "productName": "Vektkove File Studio",
+  "version": "1.0.0",
+  "description": "Offline source-file viewer and editor",
+  "author": "vektcash",
+  "private": true,
+  "main": "main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test tests/*.test.cjs",
+    "test:ui": "electron tests/smoke.cjs",
+    "package:mac:x64": "electron-builder --mac zip --x64 --publish never",
+    "package:mac:arm64": "electron-builder --mac zip --arm64 --publish never",
+    "package:win:x64": "electron-builder --win zip --x64 --publish never",
+    "package:win:arm64": "electron-builder --win zip --arm64 --publish never",
+    "package:linux:x64": "electron-builder --linux tar.gz --x64 --publish never",
+    "package:linux:arm64": "electron-builder --linux tar.gz --arm64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.6.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.vektkove.filestudio",
+    "asar": true,
+    "directories": { "output": "release" },
+    "files": ["main.cjs", "document.cjs", "preload.cjs", "index.html", "renderer.js", "styles.css", "package.json"],
+    "mac": { "target": "zip", "identity": null, "category": "public.app-category.developer-tools" },
+    "win": { "target": "zip" },
+    "linux": { "target": "tar.gz", "category": "Development", "executableName": "vektkove-file-studio" },
+    "artifactName": "vektkove-file-studio-${version}-${os}-${arch}.${ext}"
+  }
+}

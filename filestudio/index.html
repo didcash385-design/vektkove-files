@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Vektkove File Studio</title>
+  <link rel="stylesheet" href="styles.css">
+  <script defer src="renderer.js"></script>
+</head>
+<body>
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand"><div class="brand-mark" aria-hidden="true">V</div><div><strong>FILE STUDIO</strong><small>by vektcash</small></div></div>
+      <div class="top-center"><span class="pulse"></span> YOUR FILES. YOUR MACHINE. <b>OFFLINE.</b></div>
+      <div class="top-actions"><button class="button subtle" id="open-button">Open file <kbd id="open-shortcut">⌘ O</kbd></button><button class="button primary" id="save-button" disabled>Save <kbd id="save-shortcut">⌘ S</kbd></button></div>
+    </header>
+    <div class="workspace">
+      <aside class="sidebar">
+        <div class="sidebar-heading"><span>WORKSPACE</span><span class="sidebar-dots">•••</span></div>
+        <div class="project"><div class="project-icon">&lt;/&gt;</div><div><strong>Local session</strong><small>Private by design</small></div></div>
+        <div class="divider"></div>
+        <div class="sidebar-heading"><span>OPEN FILE</span><span class="sidebar-plus">+</span></div>
+        <div id="sidebar-file" class="sidebar-file empty">Nothing open yet</div>
+        <div class="sidebar-bottom"><span class="shield">◇</span><div><strong>No cloud. No setup.</strong><small>Everything stays on your device.</small></div></div>
+      </aside>
+      <main class="main">
+        <div class="editor-heading"><div><span class="crumb">WORKSPACE</span><span class="crumb-separator">/</span><span id="breadcrumb">Start here</span></div><div class="heading-actions"><span class="offline-dot"></span> OFFLINE MODE</div></div>
+        <section id="welcome" class="welcome">
+          <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+          <div class="hero-icon"><span>&lt;</span><b>/</b><span>&gt;</span></div>
+          <div class="eyebrow"><span></span> YOUR CREATIVE SPACE</div>
+          <h1>Make something <em>brilliant.</em></h1>
+          <p>One beautiful place to open, explore and edit your files.<br>No installs, no accounts, no distractions.</p>
+          <button class="button hero-button" id="welcome-open">Open a file <span>↗</span></button>
+          <div class="drop-hint">or drag and drop it anywhere</div>
+          <div class="formats" aria-label="Supported file types"><span>PY</span><span>HTML</span><span>PYC</span><span>JS</span><span>C</span><span>MJS</span><span>M</span><span>H</span></div>
+          <div class="welcome-note">PYC AND BINARY FILES OPEN AS READ-ONLY HEX</div>
+        </section>
+        <section id="editor-view" class="editor-view" hidden>
+          <div class="file-tabbar"><div class="file-tab"><span class="file-glyph" id="tab-glyph">{ }</span><span id="tab-name"></span><span class="dirty-dot" id="dirty-dot" hidden></span></div><button class="text-button" id="save-as-button" disabled>Save as ↗</button></div>
+          <div class="file-info"><div><span class="file-type" id="file-type"></span><span id="file-path" class="file-path"></span></div><span id="read-mode">EDITOR</span></div>
+          <div class="notice" id="notice" hidden></div>
+          <div class="editor-wrap"><pre id="line-numbers" class="line-numbers" aria-hidden="true">1</pre><textarea id="editor" spellcheck="false" aria-label="File contents" autocomplete="off" autocapitalize="off"></textarea></div>
+        </section>
+      </main>
+      <aside class="inspector">
+        <div class="sidebar-heading"><span>INSPECTOR</span><span class="inspector-icon">◈</span></div>
+        <div class="inspector-card"><div class="card-icon">✦</div><div class="card-kicker">CREATIVE FLOW</div><h2>Every idea<br>starts here.</h2><p>Open a file to make this space yours.</p><div class="card-orb"></div></div>
+        <div class="detail-title">FILE DETAILS</div>
+        <div class="detail-row"><span>Type</span><strong id="detail-type">—</strong></div>
+        <div class="detail-row"><span>Size</span><strong id="detail-size">—</strong></div>
+        <div class="detail-row"><span>Lines</span><strong id="detail-lines">—</strong></div>
+        <div class="detail-row"><span>Encoding</span><strong id="detail-encoding">—</strong></div>
+        <div class="tips"><span>✧</span><p><strong>A little tip</strong><br>Drag a file onto the window to open it instantly.</p></div>
+      </aside>
+    </div>
+    <footer class="statusbar"><div><span class="status-dot"></span><span id="status">Ready when you are</span></div><div><span id="status-mode">LOCAL SESSION</span><span class="status-separator">│</span> VEKTKOVE FILE STUDIO</div></footer>
+  </div>
+  <div id="drop-overlay" class="drop-overlay" hidden><div><span>↘</span><strong>Drop it like it’s code.</strong><small>Open a supported file</small></div></div>
+  <div id="toast" class="toast" role="alert" hidden></div>
+</body>
+</html>
