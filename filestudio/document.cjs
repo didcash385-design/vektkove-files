@@ -3,25 +3,10 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { TextDecoder } = require('node:util');
-
-const EXTENSIONS = new Set(['.py', '.html', '.pyc', '.js', '.c', '.mjs', '.m', '.h']);
-const MAX_TEXT_BYTES = 8 * 1024 * 1024;
-const PREVIEW_BYTES = 64 * 1024;
+const { EXTENSIONS, MAX_TEXT_BYTES, PREVIEW_BYTES, inspect, encode } = require('./file-format.js');
 
 function hash(bytes) {
   return crypto.createHash('sha256').update(bytes).digest('hex');
-}
-
-function hexPreview(bytes) {
-  const rows = [];
-  for (let offset = 0; offset < bytes.length; offset += 16) {
-    const slice = bytes.subarray(offset, offset + 16);
-    const hex = Array.from(slice, byte => byte.toString(16).padStart(2, '0')).join(' ').padEnd(47);
-    const ascii = Array.from(slice, byte => byte >= 32 && byte <= 126 ? String.fromCharCode(byte) : '.').join('');
-    rows.push(`${offset.toString(16).padStart(8, '0')}  ${hex}  |${ascii}|`);
-  }
-  return rows.join('\n');
 }
 
 async function readBytes(handle, length) {
@@ -51,30 +36,8 @@ async function loadDocument(filename) {
       throw new Error('The file changed while it was being opened. Try again.');
     }
     const base = { path: resolved, name: path.basename(filename), extension, size: before.size };
-    if (binary) {
-      return { ...base, editable: false, text: hexPreview(bytes), reason: 'Compiled Python bytecode is shown as a read-only hex preview.',
-        previewTruncated: before.size > bytes.length };
-    }
-    let text;
-    const bom = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
-    try {
-      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bom ? bytes.subarray(3) : bytes);
-    } catch {
-      return { ...base, editable: false, text: hexPreview(bytes.subarray(0, PREVIEW_BYTES)),
-        reason: 'This file is not valid UTF-8, so it is shown as a read-only hex preview.', previewTruncated: bytes.length > PREVIEW_BYTES };
-    }
-    if (text.includes('\0')) {
-      return { ...base, editable: false, text: hexPreview(bytes.subarray(0, PREVIEW_BYTES)),
-        reason: 'This file contains binary data, so it is shown as a read-only hex preview.', previewTruncated: bytes.length > PREVIEW_BYTES };
-    }
-    const crlf = /\r\n/.test(text);
-    const lf = /(^|[^\r])\n/.test(text);
-    const cr = /\r(?!\n)/.test(text);
-    if (Number(crlf) + Number(lf) + Number(cr) > 1) {
-      return { ...base, editable: false, text, reason: 'Mixed line endings are read-only to avoid changing the file.', previewTruncated: false };
-    }
-    return { ...base, editable: true, text: text.replace(/\r\n|\r/g, '\n'),
-      lineEnding: crlf ? '\r\n' : cr ? '\r' : '\n', bom, digest: hash(bytes), mode: before.mode & 0o777 };
+    const content = inspect(bytes, extension, before.size);
+    return content.editable ? { ...base, ...content, digest: hash(bytes), mode: before.mode & 0o777 } : { ...base, ...content };
   } finally {
     await handle.close();
   }
@@ -82,13 +45,11 @@ async function loadDocument(filename) {
 
 async function saveDocument(document, text, destination = document.path, overwrite = false) {
   if (!document.editable) throw new Error('This file is read-only.');
-  if (typeof text !== 'string' || text.includes('\0')) throw new Error('Text cannot contain NUL characters.');
   if (!EXTENSIONS.has(path.extname(destination).toLowerCase()) || path.extname(destination).toLowerCase() === '.pyc') {
     throw new Error('Choose a supported text-file extension.');
   }
-  const encoded = Buffer.from(text.replace(/\r\n|\r/g, '\n').replace(/\n/g, document.lineEnding), 'utf8');
-  const bytes = document.bom ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), encoded]) : encoded;
-  if (bytes.length > MAX_TEXT_BYTES) throw new Error('Text files must be 8 MiB or smaller.');
+  destination = path.join(await fs.realpath(path.dirname(destination)), path.basename(destination));
+  const bytes = encode(text, document);
   const sameFile = destination === document.path;
   if (sameFile) {
     const current = await loadDocument(document.path);

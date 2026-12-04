@@ -40,6 +40,12 @@ test('preserves UTF-8 BOM and CRLF, and detects external edits', async t => {
   await fs.writeFile(filename, 'externally changed');
   await assert.rejects(saveDocument(doc, 'my changes'), /changed on disk/);
   assert.equal(await fs.readFile(filename, 'utf8'), 'externally changed');
+  if (process.platform !== 'win32') {
+    const alias = path.join(directory, 'alias');
+    await fs.symlink(directory, alias, 'dir');
+    await assert.rejects(saveDocument(doc, 'my changes', path.join(alias, 'hello.py'), true), /changed on disk/);
+    assert.equal(await fs.readFile(filename, 'utf8'), 'externally changed');
+  }
 });
 
 test('preserves a leading BOM character and original permissions', async t => {

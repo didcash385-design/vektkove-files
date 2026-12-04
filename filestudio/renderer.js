@@ -5,6 +5,8 @@ const editor = $('editor');
 const openButton = $('open-button');
 const saveButton = $('save-button');
 const saveAsButton = $('save-as-button');
+const browserMode = !window.studio;
+const filePicker = $('browser-file-picker');
 let current = null;
 let savedText = '';
 let dirty = false;
@@ -16,6 +18,10 @@ let toastTimer;
 const mac = navigator.platform.toLowerCase().includes('mac');
 $('open-shortcut').textContent = mac ? '⌘ O' : 'Ctrl O';
 $('save-shortcut').textContent = mac ? '⌘ S' : 'Ctrl S';
+if (browserMode) {
+  saveButton.firstChild.textContent = 'Download copy ';
+  saveAsButton.hidden = true;
+}
 
 function showError(error) {
   const message = String(error?.message || error).replace(/^Error invoking remote method '[^']+': Error: /, '');
@@ -97,10 +103,26 @@ function mayReplace() {
 }
 
 async function openFile(file) {
-  if (busy || !mayReplace()) return;
+  if (busy) return;
+  if (browserMode && !file) {
+    filePicker.value = '';
+    filePicker.click();
+    return;
+  }
+  if (!mayReplace()) return;
   setBusy(true);
   try {
-    const result = file ? await window.studio.drop(file) : await window.studio.open();
+    let result;
+    if (browserMode) {
+      const dot = file.name.lastIndexOf('.');
+      const extension = dot > 0 ? file.name.slice(dot).toLowerCase() : '';
+      if (!FileStudioFormat.EXTENSIONS.has(extension)) throw new Error('Unsupported file type. Choose .py, .html, .pyc, .js, .c, .mjs, .m or .h.');
+      if (extension !== '.pyc' && file.size > FileStudioFormat.MAX_TEXT_BYTES) throw new Error('Text files must be 8 MiB or smaller.');
+      const bytes = new Uint8Array(await file.slice(0, extension === '.pyc' ? FileStudioFormat.PREVIEW_BYTES : file.size).arrayBuffer());
+      result = { name: file.name, path: file.name, extension, size: file.size, ...FileStudioFormat.inspect(bytes, extension, file.size) };
+    } else {
+      result = file ? await window.studio.drop(file) : await window.studio.open();
+    }
     if (result) showDocument(result);
   } catch (error) {
     showError(error);
@@ -113,6 +135,23 @@ async function saveFile(saveAs = false) {
   if (busy || !current?.editable || (!saveAs && !dirty)) return;
   setBusy(true);
   try {
+    if (browserMode) {
+      const bytes = FileStudioFormat.encode(editor.value, current);
+      const url = URL.createObjectURL(new Blob([bytes], { type: 'application/octet-stream' }));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = current.name;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      $('status').textContent = 'Download requested; original file unchanged';
+      $('toast').textContent = 'Check your browser downloads for the copy. The original file was not changed.';
+      $('toast').hidden = false;
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => { $('toast').hidden = true; }, 8000);
+      return;
+    }
     const result = await window.studio.save(editor.value, saveAs);
     if (result) showDocument(result);
   } catch (error) {
@@ -124,6 +163,7 @@ async function saveFile(saveAs = false) {
 
 openButton.addEventListener('click', () => openFile());
 $('welcome-open').addEventListener('click', () => openFile());
+filePicker.addEventListener('change', () => { if (filePicker.files.length === 1) openFile(filePicker.files[0]); });
 saveButton.addEventListener('click', () => saveFile());
 saveAsButton.addEventListener('click', () => saveFile(true));
 editor.addEventListener('input', () => { updateDirty(); scheduleLines(); });
