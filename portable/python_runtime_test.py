@@ -73,9 +73,12 @@ def main() -> None:
             "print(Greeter().greet(sys.argv[1]), value)\n",
             encoding="utf-8",
         )
+        full_example = Path(__file__).resolve().parents[1] / "examples" / "python_full.py"
         for binary in sys.argv[1:]:
             run_checked([binary, "run-python", str(script), "Vektkove"], 0,
                         "hello Vektkove handled", environment)
+            run_checked([binary, "run-python", str(full_example)], 0,
+                        "Ada:15:3:ok:score must be non-negative", environment)
             run_checked([binary, "install"], 2, "Usage: vk install id", environment)
             run_checked([binary, "install", "0"], 2,
                         "Extra ID must be a positive numeric ID.", environment)

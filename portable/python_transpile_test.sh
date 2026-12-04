@@ -12,7 +12,7 @@ cmp "$WORK/native.vk" "$WORK/portable.vk"
 "$NATIVE" run "$WORK/native.vk" > "$WORK/native.out"
 "$PORTABLE" run "$WORK/native.vk" > "$WORK/portable.out"
 cmp "$WORK/native.out" "$WORK/portable.out"
-printf '120\n3\n90\n3\n' > "$WORK/expected.out"
+printf '120\n3\n90\n3\nstep total\n3\n2\n1\n0\n8\nv2\n' > "$WORK/expected.out"
 cmp "$WORK/expected.out" "$WORK/native.out"
 "$NATIVE" transpile-python examples/python_subset.py > "$WORK/stdout.vk"
 cmp "$WORK/native.vk" "$WORK/stdout.vk"
@@ -50,6 +50,11 @@ for value in range(5):
     print(value)
 for value in range(2, 5):
     print(value)
+step = 2
+for value in range(0, 7, step):
+    print(value)
+for value in range(5, 0, -2):
+    print(value)
 PY
 "$NATIVE" transpile-python "$WORK/range.py" "$WORK/range-native.vk"
 "$PORTABLE" transpile-python "$WORK/range.py" "$WORK/range-portable.vk"
@@ -57,6 +62,18 @@ cmp "$WORK/range-native.vk" "$WORK/range-portable.vk"
 "$NATIVE" run "$WORK/range-native.vk" > "$WORK/range-native.out"
 "$PORTABLE" run "$WORK/range-native.vk" > "$WORK/range-portable.out"
 cmp "$WORK/range-native.out" "$WORK/range-portable.out"
-printf '0\n2\n3\n2\n3\n4\n' > "$WORK/range-expected.out"
+printf '0\n2\n3\n2\n3\n4\n0\n2\n4\n6\n5\n3\n1\n' > "$WORK/range-expected.out"
 cmp "$WORK/range-expected.out" "$WORK/range-native.out"
+printf 'step = 0\nfor value in range(1, 2, step):\n    print(value)\n' > "$WORK/zero-step.py"
+"$NATIVE" transpile-python "$WORK/zero-step.py" "$WORK/zero-step.vk"
+if "$NATIVE" run "$WORK/zero-step.vk" > /dev/null 2> "$WORK/native-zero-step.err"; then
+    echo "native runner accepted a zero range step" >&2
+    exit 1
+fi
+if "$PORTABLE" run "$WORK/zero-step.vk" > /dev/null 2> "$WORK/portable-zero-step.err"; then
+    echo "portable runner accepted a zero range step" >&2
+    exit 1
+fi
+grep -F 'range() arg 3 must not be zero' "$WORK/native-zero-step.err" >/dev/null
+grep -F 'range() arg 3 must not be zero' "$WORK/portable-zero-step.err" >/dev/null
 echo "Python subset transpiler tests passed"

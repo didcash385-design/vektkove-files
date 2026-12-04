@@ -8,8 +8,9 @@ together so its matching `vk.exe` and `SDL3.dll` remain available.
 
 The intended app archive is architecture-specific (AMD64/x64 or ARM64). It contains
 both runner architectures, while Electron selects the runtime matching the
-installed app architecture. The prototype currently uses the 2.1.1 portable
-runner, not a 2.1.2 runner. Its UI Maker and 3D editor implement only a subset
+installed app architecture. Current source builds bundle the 2.3.0 portable
+runner, independently versioned from the 2.1.2 Electron app. Its UI Maker and
+3D editor implement only a subset
 of the macOS designer's features, and the SDL emulator does not support all
 native UI effects. It is not yet a full-parity replacement for the Mac apps.
 The 2D designer supports drag, resize, grid snapping, IDs, bindings, color
@@ -42,8 +43,9 @@ npm run package:win:arm64
 
 Packaging expects SDL3-enabled Vektkove runners and their `SDL3.dll` files in
 the repository's `dist/emulator/windows-x64` and
-`dist/emulator/windows-arm64` folders. The `prepare-runtime` script checks that
-the executables are version 2.1.1 and that both the executable and DLL match
+`dist/emulator/windows-arm64` folders. The `prepare-runtime` script checks the
+expected runner version (2.3.0 for current source builds) and that both the
+executable and DLL match
 the expected architecture; it copies the required runtime files and licenses
 into this app's ignored staging folder. To use
 different build outputs, set `VEKTKOVE_EMULATOR_DIR` to their parent folder.

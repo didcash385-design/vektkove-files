@@ -36,7 +36,7 @@
 #include "vkcore.h"
 #include "vkruntime.h"
 #include "../third_party/cjson/cJSON.h"
-#define VK_VERSION "2.2.0"
+#define VK_VERSION "2.3.0"
 #define VK_EXTRAS_VERSION "2.1.1"
 #ifdef _WIN32
 #define strcasecmp _stricmp

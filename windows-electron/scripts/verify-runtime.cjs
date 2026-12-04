@@ -1,6 +1,8 @@
 const fs = require("node:fs");
 const path = require("node:path");
 
+const runtimeVersion = process.env.VEKTKOVE_RUNTIME_VERSION || "2.1.1";
+
 function verifyPE(file, machine, version) {
   const buffer = fs.readFileSync(file);
   if (buffer.length < 64 || buffer.toString("ascii", 0, 2) !== "MZ") {
@@ -32,7 +34,7 @@ if (require.main === module && process.argv[3] === "linux") {
   const source = process.argv[2];
   for (const [architecture, machine] of [["linux-x64", 0x3e], ["linux-aarch64", 0xb7]]) {
     const directory = path.join(source, architecture);
-    verifyELF(path.join(directory, "vk"), machine, "2.1.1");
+    verifyELF(path.join(directory, "vk"), machine, runtimeVersion);
     verifyELF(path.join(directory, "libSDL3.so"), machine);
     for (const name of ["python_runtime.py", "SDL3-LICENSE.txt"]) {
       fs.accessSync(path.join(directory, name), fs.constants.R_OK);
@@ -43,7 +45,7 @@ if (require.main === module && process.argv[3] === "linux") {
   if (!source) throw new Error("Provide the emulator runtime directory.");
   for (const [architecture, machine] of [["windows-x64", 0x8664], ["windows-arm64", 0xaa64]]) {
     const directory = path.join(source, architecture);
-    verifyPE(path.join(directory, "vk.exe"), machine, "2.1.1");
+    verifyPE(path.join(directory, "vk.exe"), machine, runtimeVersion);
     verifyPE(path.join(directory, "SDL3.dll"), machine);
     for (const name of ["python_runtime.py", "SDL3-LICENSE.txt"]) {
       fs.accessSync(path.join(directory, name), fs.constants.R_OK);

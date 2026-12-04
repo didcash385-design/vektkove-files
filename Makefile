@@ -163,7 +163,7 @@ engine_test: VKEngine.m VKEngine.h portable/vkcodec.h $(AI_SRC) $(AI_DEPS) $(NAT
 
 test: all engine_test
 	@test "`./vk --version`" = "Vektkove 2.1.1"
-	@test "`./vkport --version`" = "Vektkove 2.2.0"
+	@test "`./vkport --version`" = "Vektkove 2.3.0"
 	python3 portable/extras_install_test.py
 	node portable/module_import_test.mjs ./vk ./vkport
 	sh portable/native_call_test.sh ./vk ./vkport

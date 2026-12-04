@@ -118,6 +118,8 @@ jobs:
 
   linux-app:
     needs: [linux-runners]
+    env:
+      VEKTKOVE_RUNTIME_VERSION: 2.3.0
     strategy:
       fail-fast: false
       matrix:
@@ -169,6 +171,8 @@ jobs:
 
   windows-app:
     needs: [windows-runners]
+    env:
+      VEKTKOVE_RUNTIME_VERSION: 2.3.0
     strategy:
       fail-fast: false
       matrix:

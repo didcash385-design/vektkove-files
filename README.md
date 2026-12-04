@@ -1,10 +1,10 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 2.2.0
+# Vektkove 2.3.0
 
 Vektkove is a custom programming language with a native Mac editor and a Windows Electron desktop editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
-The portable C++ core and SDL3 runner are version 2.2.0, independently versioned from the Objective-C macOS editor and Electron desktop apps. The C++ runtime supports nested functions, closures, concurrent tasks, and worker-owned UI windows when SDL3 emulation is enabled; see the 2.2.0 manual and [portable/EMULATOR.md](portable/EMULATOR.md).
+The portable C++ core and SDL3 runner are version 2.3.0, independently versioned from the Objective-C macOS editor and Electron desktop apps. The C++ runtime supports nested functions, closures, concurrent tasks, and worker-owned UI windows when SDL3 emulation is enabled. The Python-subset translator now handles chained `elif` branches, augmented assignments, and positive or negative `range` steps; see the 2.3.0 manual and [portable/EMULATOR.md](portable/EMULATOR.md).
 
 ## Versioned Files
 
@@ -12,7 +12,7 @@ The repository's `platforms/<os>/<architecture>/<version>/` folders contain sepa
 
 Download a 2.1.1 archive for your operating system and CPU from the [2.1.1 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v2.1.1). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
 
-The 2.1.2 desktop apps are a separate project line and are not part of the 2.2.0 C++ core release. The Windows and Linux Electron editors remain incomplete previews with a narrower runner than the macOS native app. Run `Set-VektkoveDefault.ps1` (Windows) or `set-vektkove-default.sh` (Linux) to make `.vk` files run in the launcher.
+The 2.1.2 desktop apps are a separate project line and are not part of the 2.3.0 C++ core release. The Windows and Linux Electron editors remain incomplete previews with a narrower runner than the macOS native app. Run `Set-VektkoveDefault.ps1` (Windows) or `set-vektkove-default.sh` (Linux) to make `.vk` files run in the launcher.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 
@@ -84,7 +84,7 @@ halt
 
 Use the ordinary arithmetic instructions with a variable and numeric operand, for example `set total 1e300`, `add total 1e300`, or `divide total 2`. The runtime uses finite double-precision numbers, so operations that overflow to infinity report an error.
 
-Reusable functions support positional parameters, local variables, recursion, and returned values. `./vk transpile-python examples/python_subset.py example.vk` translates the documented Python subset to inspectable Vektkove source; `vkport` provides the same translator. `vk run-python script.py [arguments ...]` provides full CPython semantics; missing imports and a project `requirements.txt` are offered for installation into an isolated per-project environment after confirmation. Use `vk install 1` to add the VKTorch extra, including upstream PyTorch, to the current project's isolated environment. Review extras before installing: Python packages and extra files may execute third-party code. The translator itself remains a limited subset; see [MANUAL.md](MANUAL.md#python-subset-translator) for its exact limits.
+Reusable functions support positional parameters, local variables, recursion, and returned values. `./vk transpile-python examples/python_subset.py example.vk` translates the documented Python subset to inspectable Vektkove source; `vkport` provides the same translator. `vk run-python script.py [arguments ...]` provides full CPython semantics, including classes, exceptions, sets, and standard-library modules; [examples/python_full.py](examples/python_full.py) demonstrates local file, JSON, HTTP, and threading use. Missing imports and a project `requirements.txt` are offered for installation into an isolated per-project environment after confirmation. Use `vk install 1` to add the VKTorch extra, including upstream PyTorch, to the current project's isolated environment. Review extras before installing: Python packages and extra files may execute third-party code. The translator itself remains a limited subset; see [MANUAL.md](MANUAL.md#python-subset-translator) for its exact limits.
 
 After installation, run Python through Vektkove so it uses the project's environment:
 
