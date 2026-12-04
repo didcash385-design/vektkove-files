@@ -77,8 +77,8 @@ case "$target" in
         "${CXX:-c++}" -std=c++17 -static-libstdc++ -static-libgcc -O2 -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$sodium_target"/include -I"$SDL3_PREFIX/include" \
-            portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
-            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp \
+            portable/vkport.cpp portable/vkruntime.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
+            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkcompiler.cpp portable/vkcore.cpp portable/vknumeric.cpp portable/vkclock.cpp portable/vkfile.cpp \
             portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp \
             deps/sodium-"$sodium_target"/lib/libsodium.a "$sdl_library" \
             -L"$SDL3_PREFIX/lib" -Wl,-rpath,'$ORIGIN' -ldl -pthread -lm \
@@ -91,8 +91,8 @@ case "$target" in
         "$ZIG" c++ -target "$zig_target" -std=c++17 -O2 -s -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -Werror \
             -DVK_USE_SDL3 -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC \
             -Ideps/sodium-"$target"/include -I"$SDL3_PREFIX/include" \
-            portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
-            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp \
+            portable/vkport.cpp portable/vkruntime.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp \
+            portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkcompiler.cpp portable/vkcore.cpp portable/vknumeric.cpp portable/vkclock.cpp portable/vkfile.cpp \
             portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp \
             deps/sodium-"$target"/lib/libsodium.a -L"$SDL3_PREFIX/lib" \
             "$sdl_library" -lws2_32 -lm \
@@ -107,6 +107,8 @@ elif [ -f "$SDL3_PREFIX/LICENSE.txt" ]; then
     cp "$SDL3_PREFIX/LICENSE.txt" "$out/SDL3-LICENSE.txt"
 fi
 cp LICENSE "$out/LICENSE.txt"
+cp third_party/libsodium/LICENSE "$out/LICENSE.libsodium.txt"
+cp third_party/cjson/LICENSE "$out/LICENSE.cJSON.txt"
 cp MANUAL.md "$out/MANUAL.md"
 cp portable/EMULATOR.md "$out/EMULATOR.md"
 cp portable/python_runtime.py "$out/python_runtime.py"

@@ -13,7 +13,7 @@ while n > 0 and count < 100:
         break
     end_if
 end_while
-out n; out count
+out $n; out $count
 
 list items
 list_append items "a"

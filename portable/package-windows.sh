@@ -2,7 +2,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 
-VERSION=2.1.1
+VERSION=2.2.0
 portable/build-portable.sh --windows-only
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT

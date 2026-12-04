@@ -14,7 +14,7 @@ build() {  # name target output [extra flags]
   mkdir -p "dist/$name"
   native_link=""
   case "$name" in linux-*) native_link="-ldl" ;; esac
-  "$ZIG" c++ -target "$target" -std=c++17 -O2 -s -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
+  "$ZIG" c++ -target "$target" -std=c++17 -O2 -s -Wall -Wextra -Wno-missing-field-initializers -Wno-missing-braces -DCJSON_HIDE_SYMBOLS -DSODIUM_STATIC -Ideps/sodium-"$name"/include "$@" portable/vkport.cpp portable/vkruntime.cpp portable/vkai.cpp portable/vkjson.cpp portable/vkpy.cpp portable/vklang.cpp portable/vkcrypto.cpp portable/vknative.cpp portable/vkmodules.cpp portable/vkblocks.cpp portable/vkcompiler.cpp portable/vkcore.cpp portable/vknumeric.cpp portable/vkclock.cpp portable/vkfile.cpp portable/vkpackage.cpp portable/vkpython.cpp portable/vkemulator.cpp deps/sodium-"$name"/lib/libsodium.a $native_link -o "dist/$name/$output"
   echo "built dist/$name/$output"
 }
 
@@ -33,6 +33,9 @@ build windows-arm64 aarch64-windows-gnu vk.exe -lws2_32
 
 for dir in $platforms; do
   cp portable/python_runtime.py "dist/$dir/python_runtime.py"
+  cp LICENSE "dist/$dir/LICENSE.txt"
+  cp third_party/libsodium/LICENSE "dist/$dir/LICENSE.libsodium.txt"
+  cp third_party/cjson/LICENSE "dist/$dir/LICENSE.cJSON.txt"
   mkdir -p "dist/$dir/examples"
   cp -R examples/. "dist/$dir/examples/"
 done

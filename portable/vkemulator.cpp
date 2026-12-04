@@ -7,14 +7,116 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <thread>
+#include <vector>
 #include "vkcompat.h"
 
 #ifdef VK_USE_SDL3
 #define SDL_MAIN_HANDLED
 #include <SDL3/SDL.h>
 
+enum class VkUiRequestKind { Wait, ShowMessage, Destroy };
+struct VkUiRequest {
+    VkUiRequestKind kind;
+    VkEmulator *emulator;
+    VkEmulatorEvent *event;
+    const char *message;
+    char *error;
+    size_t error_size;
+    std::mutex mutex;
+    std::condition_variable changed;
+    int completed, success;
+};
+
+static std::mutex ui_host_state_mutex;
+static std::thread::id ui_host_thread;
+static int ui_host_active;
+static std::mutex ui_request_mutex;
+static std::deque<std::shared_ptr<VkUiRequest>> pending_ui_requests;
+static std::vector<std::shared_ptr<VkUiRequest>> active_ui_waits;
+static int video_initialized;
+
+static int on_ui_host_thread(void) {
+    std::lock_guard<std::mutex> lock(ui_host_state_mutex);
+    return ui_host_active && ui_host_thread == std::this_thread::get_id();
+}
+
+static void complete_ui_request(const std::shared_ptr<VkUiRequest> &request,
+        int success,
+        const char *error);
+static std::shared_ptr<VkUiRequest> create_ui_request(char *error,
+        size_t error_size);
+static int submit_ui_request(const std::shared_ptr<VkUiRequest> &request);
+static void destroy_sdl_resources(VkEmulator *emulator);
+static int redraw(VkEmulator *emulator, char *error, size_t error_size);
+
 int vk_emulator_available(void) {
     return 1;
+}
+
+static std::shared_ptr<VkUiRequest> create_ui_request(char *error,
+        size_t error_size) {
+    try {
+        return std::make_shared<VkUiRequest>();
+    } catch (const std::bad_alloc &) {
+        if (error && error_size)
+            snprintf(error, error_size, "Could not allocate an SDL UI request.");
+        return {};
+    }
+}
+
+static void complete_ui_request(const std::shared_ptr<VkUiRequest> &request,
+        int success,
+        const char *error) {
+    {
+        std::lock_guard<std::mutex> lock(request->mutex);
+        if (error && request->error && request->error_size)
+            snprintf(request->error, request->error_size, "%s", error);
+        request->success = success;
+        request->completed = 1;
+    }
+    request->changed.notify_one();
+}
+
+static int submit_ui_request(
+        const std::shared_ptr<VkUiRequest> &request) {
+    {
+        std::lock_guard<std::mutex> lock(ui_host_state_mutex);
+        if (!ui_host_active) {
+            if (request->error && request->error_size)
+                snprintf(request->error, request->error_size,
+                        "The SDL UI host is not running.");
+            return 0;
+        }
+    }
+    try {
+        std::lock_guard<std::mutex> lock(ui_request_mutex);
+        pending_ui_requests.push_back(request);
+    } catch (const std::bad_alloc &) {
+        if (request->error && request->error_size)
+            snprintf(request->error, request->error_size,
+                    "Could not queue an SDL UI request.");
+        return 0;
+    }
+    if (on_ui_host_thread()) {
+        for (;;) {
+            {
+                std::lock_guard<std::mutex> lock(request->mutex);
+                if (request->completed) break;
+            }
+            vk_emulator_host_pump(16);
+        }
+    } else {
+        std::unique_lock<std::mutex> lock(request->mutex);
+        request->changed.wait(lock, [request] { return request->completed != 0; });
+    }
+    return request->success;
 }
 
 static char *duplicate_text(const char *text) {
@@ -26,44 +128,76 @@ static char *duplicate_text(const char *text) {
 }
 
 
-#define VK_AUDIO_QUEUE 64
 #define VK_AUDIO_STREAMS 64
 typedef struct { float frequency, seconds; char *path; } VkQueuedSound;
-static VkQueuedSound queued_sounds[VK_AUDIO_QUEUE];
-static size_t queued_sound_count;
+static std::mutex audio_queue_mutex;
+static std::vector<VkQueuedSound> queued_sounds;
 static SDL_AudioStream *audio_streams[VK_AUDIO_STREAMS];
+static Uint64 audio_deadlines[VK_AUDIO_STREAMS];
 static size_t audio_stream_count;
+static int audio_initialized;
 
-void vk_emulator_queue_tone(float frequency, float seconds) {
-    if (queued_sound_count >= VK_AUDIO_QUEUE) return;
-    queued_sounds[queued_sound_count++] = (VkQueuedSound){frequency, seconds, NULL};
+int vk_emulator_queue_tone(float frequency, float seconds) {
+    try {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex);
+        queued_sounds.push_back((VkQueuedSound){frequency, seconds, NULL});
+        return 1;
+    } catch (const std::bad_alloc &) {
+        return 0;
+    }
 }
 
-void vk_emulator_queue_sound(const char *wav_path) {
-    if (queued_sound_count >= VK_AUDIO_QUEUE || !wav_path) return;
+int vk_emulator_queue_sound(const char *wav_path) {
+    if (!wav_path) return 0;
     char *copy = duplicate_text(wav_path);
-    if (copy) queued_sounds[queued_sound_count++] = (VkQueuedSound){0, 0, copy};
+    if (!copy) return 0;
+    try {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex);
+        queued_sounds.push_back((VkQueuedSound){0, 0, copy});
+        return 1;
+    } catch (const std::bad_alloc &) {
+        free(copy);
+        return 0;
+    }
 }
 
 static void play_audio(const SDL_AudioSpec *spec, const void *data, int bytes) {
+    Uint64 now = SDL_GetTicks();
+    for (size_t i = 0; i < audio_stream_count;) {
+        if (now >= audio_deadlines[i]) {
+            SDL_DestroyAudioStream(audio_streams[i]);
+            audio_streams[i] = audio_streams[--audio_stream_count];
+            audio_deadlines[i] = audio_deadlines[audio_stream_count];
+        } else i++;
+    }
     if (audio_stream_count >= VK_AUDIO_STREAMS) return;
     SDL_AudioStream *stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, spec, NULL, NULL);
     if (!stream) return;
     SDL_PutAudioStreamData(stream, data, bytes);
     SDL_FlushAudioStream(stream);
     SDL_ResumeAudioStreamDevice(stream);
-    audio_streams[audio_stream_count++] = stream;
+    int bytes_per_sample = SDL_AUDIO_BITSIZE(spec->format) / 8;
+    Uint64 duration = bytes_per_sample && spec->channels && spec->freq
+        ? (Uint64)bytes * 1000 / ((Uint64)bytes_per_sample * spec->channels * spec->freq) : 0;
+    audio_streams[audio_stream_count] = stream;
+    audio_deadlines[audio_stream_count++] = now + duration + 250;
 }
 
 /* Audio is best effort: a machine with no output device still runs the UI. */
 static void flush_queued_sounds(void) {
-    if (!queued_sound_count || !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        for (size_t i = 0; i < queued_sound_count; i++) free(queued_sounds[i].path);
-        queued_sound_count = 0;
+    std::vector<VkQueuedSound> pending;
+    {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex);
+        pending.swap(queued_sounds);
+    }
+    if (pending.empty()) return;
+    if (!audio_initialized && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        for (VkQueuedSound &sound : pending) free(sound.path);
         return;
     }
-    for (size_t i = 0; i < queued_sound_count; i++) {
-        VkQueuedSound *sound = &queued_sounds[i];
+    audio_initialized = 1;
+    for (VkQueuedSound &pending_sound : pending) {
+        VkQueuedSound *sound = &pending_sound;
         if (sound->path) {
             SDL_AudioSpec spec; Uint8 *buffer = NULL; Uint32 length = 0;
             if (SDL_LoadWAV(sound->path, &spec, &buffer, &length)) {
@@ -85,13 +219,22 @@ static void flush_queued_sounds(void) {
         play_audio(&spec, samples, frames * (int)sizeof(float));
         free(samples);
     }
-    queued_sound_count = 0;
 }
 
 static void close_audio(void) {
+    {
+        std::lock_guard<std::mutex> lock(audio_queue_mutex);
+        for (VkQueuedSound &sound : queued_sounds) free(sound.path);
+        queued_sounds.clear();
+    }
     for (size_t i = 0; i < audio_stream_count; i++) SDL_DestroyAudioStream(audio_streams[i]);
     audio_stream_count = 0;
-    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    if (audio_initialized) SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    audio_initialized = 0;
+}
+
+void vk_emulator_flush_audio(void) {
+    if (on_ui_host_thread()) flush_queued_sounds();
 }
 
 static VkEmulatorWidget *find_widget(VkEmulator *emulator, const char *id) {
@@ -239,20 +382,39 @@ void vk_emulator_init(VkEmulator *emulator) {
 
 void vk_emulator_destroy(VkEmulator *emulator) {
     if (!emulator) return;
-    if (emulator->renderer) SDL_DestroyRenderer((SDL_Renderer *)emulator->renderer);
-    if (emulator->window) SDL_DestroyWindow((SDL_Window *)emulator->window);
-    close_audio();
-    if (emulator->renderer || emulator->window) SDL_Quit();
+    if (emulator->renderer || emulator->window) {
+        if (on_ui_host_thread()) {
+            destroy_sdl_resources(emulator);
+        } else {
+            char error[512] = {0};
+            std::shared_ptr<VkUiRequest> request =
+                    create_ui_request(error, sizeof(error));
+            if (request) {
+                request->kind = VkUiRequestKind::Destroy;
+                request->emulator = emulator;
+            }
+            if (!request || !submit_ui_request(request)) {
+                fprintf(stderr, "Could not destroy the SDL window on its host thread: %s\n",
+                        error);
+                return;
+            }
+        }
+    }
     for (size_t index = 0; index < emulator->widget_count; index++) {
         free(emulator->widgets[index].id);
         free(emulator->widgets[index].text);
         free(emulator->widgets[index].value);
         free(emulator->widgets[index].binding);
         free(emulator->widgets[index].callback);
+        free(emulator->widgets[index].message);
     }
     for (size_t index = 0; index < emulator->key_move_count; index++) {
         free(emulator->key_moves[index].id);
         free(emulator->key_moves[index].key);
+    }
+    for (size_t index = 0; index < emulator->key_action_count; index++) {
+        free(emulator->key_actions[index].key);
+        free(emulator->key_actions[index].message);
     }
     VkEmulatorObject3D *objects = objects_3d(emulator);
     for (size_t index = 0; index < emulator->object_3d_count; index++)
@@ -260,6 +422,7 @@ void vk_emulator_destroy(VkEmulator *emulator) {
     free(objects);
     free(emulator->lights_3d);
     free(emulator->key_moves);
+    free(emulator->key_actions);
     free(emulator->previous_contacts);
     free(emulator->previous_contacts_3d);
     free(emulator->widgets);
@@ -276,6 +439,152 @@ int vk_emulator_set_window(VkEmulator *emulator, const char *title, int width, i
     emulator->width = width;
     emulator->height = height;
     return 1;
+}
+
+int vk_emulator_set_last_button_message(VkEmulator *emulator, const char *message) {
+    if (!emulator || emulator->last_widget >= emulator->widget_count ||
+            emulator->widgets[emulator->last_widget].kind != VK_EMULATOR_BUTTON || !message) return 0;
+    char *copy = duplicate_text(message);
+    if (!copy) return 0;
+    VkEmulatorWidget *button = &emulator->widgets[emulator->last_widget];
+    free(button->message);
+    button->message = copy;
+    return 1;
+}
+
+int vk_emulator_set_last_auto_turn(VkEmulator *emulator, float seconds) {
+    if (!emulator || emulator->last_widget >= emulator->widget_count ||
+            !isfinite(seconds) || seconds < 0.1f || seconds > 3600.0f) return 0;
+    VkEmulatorWidget *widget = &emulator->widgets[emulator->last_widget];
+    if (widget->kind != VK_EMULATOR_LABEL && widget->kind != VK_EMULATOR_BUTTON &&
+            widget->kind != VK_EMULATOR_INPUT) return 0;
+    if (!isfinite(widget->width) || !isfinite(widget->height) ||
+            widget->width <= 0 || widget->height <= 0 ||
+            widget->width >= (float)INT_MAX || widget->height >= (float)INT_MAX) return 0;
+    widget->turn_period = seconds;
+    widget->turn_started_ns = 0;
+    widget->turn_angle = 0;
+    emulator->animated_widgets = 1;
+    return 1;
+}
+
+static char *replace_message_text(const char *text, const char *needle, const char *replacement) {
+    size_t needle_length = strlen(needle), replacement_length = strlen(replacement);
+    size_t length = strlen(text), matches = 0;
+    const char *cursor = text;
+    while ((cursor = strstr(cursor, needle))) { matches++; cursor += needle_length; }
+    if (replacement_length > needle_length &&
+            matches > (SIZE_MAX - length - 1) / (replacement_length - needle_length)) return NULL;
+    size_t result_length = replacement_length >= needle_length
+        ? length + matches * (replacement_length - needle_length)
+        : length - matches * (needle_length - replacement_length);
+    char *result = malloc(result_length + 1);
+    if (!result) return NULL;
+    char *out = result;
+    cursor = text;
+    const char *found;
+    while ((found = strstr(cursor, needle))) {
+        size_t prefix = (size_t)(found - cursor);
+        memcpy(out, cursor, prefix); out += prefix;
+        memcpy(out, replacement, replacement_length); out += replacement_length;
+        cursor = found + needle_length;
+    }
+    strcpy(out, cursor);
+    return result;
+}
+
+char *vk_emulator_button_message(const VkEmulator *emulator, size_t index) {
+    if (!emulator || index >= emulator->widget_count ||
+            emulator->widgets[index].kind != VK_EMULATOR_BUTTON) return NULL;
+    const char *message = emulator->widgets[index].message;
+    char *result = duplicate_text(message && message[0] ? message : "Button clicked");
+    if (!result) return NULL;
+    int first = 1;
+    for (size_t i = 0; i < emulator->widget_count; i++) {
+        const VkEmulatorWidget *input = &emulator->widgets[i];
+        if (input->kind != VK_EMULATOR_INPUT) continue;
+        const char *value = input->value ? input->value : "";
+        if (first) {
+            char *updated = replace_message_text(result, "{input}", value);
+            free(result);
+            if (!updated) return NULL;
+            result = updated;
+            first = 0;
+        }
+        if (input->text && input->text[0]) {
+            size_t length = strlen(input->text);
+            if (length > SIZE_MAX - 3) { free(result); return NULL; }
+            char *placeholder = malloc(length + 3);
+            if (!placeholder) { free(result); return NULL; }
+            placeholder[0] = '{';
+            memcpy(placeholder + 1, input->text, length);
+            placeholder[length + 1] = '}';
+            placeholder[length + 2] = '\0';
+            char *updated = replace_message_text(result, placeholder, value);
+            free(placeholder);
+            free(result);
+            if (!updated) return NULL;
+            result = updated;
+        }
+    }
+    return result;
+}
+
+int vk_emulator_show_message(VkEmulator *emulator, const char *message,
+        char *error, size_t error_size) {
+    if (!emulator || !emulator->window || !message) {
+        snprintf(error, error_size, "Invalid UI message request.");
+        return 0;
+    }
+    std::shared_ptr<VkUiRequest> request =
+            create_ui_request(error, error_size);
+    if (!request) return 0;
+    request->kind = VkUiRequestKind::ShowMessage;
+    request->emulator = emulator;
+    request->message = message;
+    request->error = error;
+    request->error_size = error_size;
+    return submit_ui_request(request);
+}
+
+static int set_key_action(VkEmulator *emulator, const char *key, const char *message,
+        float frequency, float duration) {
+    if (!emulator || !key || !key[0]) return 0;
+    char *normalized = duplicate_text(key);
+    char *message_copy = message ? duplicate_text(message) : NULL;
+    if (!normalized || (message && !message_copy)) { free(normalized); free(message_copy); return 0; }
+    for (char *p = normalized; *p; p++)
+        if (*p >= 'A' && *p <= 'Z') *p = (char)(*p - 'A' + 'a');
+    size_t index = 0;
+    while (index < emulator->key_action_count && strcmp(emulator->key_actions[index].key, normalized)) index++;
+    if (index == emulator->key_action_count) {
+        if (emulator->key_action_count == emulator->key_action_capacity) {
+            size_t capacity = emulator->key_action_capacity ? emulator->key_action_capacity * 2 : 16;
+            if (capacity < emulator->key_action_capacity || capacity > SIZE_MAX / sizeof(*emulator->key_actions)) {
+                free(normalized); free(message_copy); return 0;
+            }
+            VkEmulatorKeyAction *grown = realloc(emulator->key_actions, capacity * sizeof(*grown));
+            if (!grown) { free(normalized); free(message_copy); return 0; }
+            emulator->key_actions = grown;
+            emulator->key_action_capacity = capacity;
+        }
+        emulator->key_action_count++;
+    } else {
+        free(emulator->key_actions[index].key);
+        free(emulator->key_actions[index].message);
+    }
+    emulator->key_actions[index] = (VkEmulatorKeyAction){normalized, message_copy, frequency, duration};
+    return 1;
+}
+
+int vk_emulator_set_key_shortcut(VkEmulator *emulator, const char *key, const char *message) {
+    return message && set_key_action(emulator, key, message, 0, 0);
+}
+
+int vk_emulator_set_key_note(VkEmulator *emulator, const char *key, int note, float duration) {
+    if (note < 0 || note > 127 || duration < 0.05f || duration > 10) return 0;
+    return set_key_action(emulator, key, NULL,
+            440.0f * powf(2.0f, (note - 69) / 12.0f), duration);
 }
 
 static int parse_color(const char *text, unsigned char *red, unsigned char *green,
@@ -1961,6 +2270,7 @@ static const char *key_name(SDL_Keycode key) {
     }
     switch (key) {
         case SDLK_SPACE: return "space";
+        case SDLK_SEMICOLON: return ";";
         case SDLK_LEFT: return "left";
         case SDLK_RIGHT: return "right";
         case SDLK_UP: return "up";
@@ -1997,7 +2307,7 @@ static double frame_delta(VkEmulator *emulator) {
     return fmin(0.05, delta);
 }
 
-static void redraw(VkEmulator *emulator) {
+static int redraw(VkEmulator *emulator, char *error, size_t error_size) {
     SDL_Renderer *renderer = (SDL_Renderer *)emulator->renderer;
     SDL_SetRenderDrawColor(renderer, 245, 247, 250, 255);
     SDL_RenderClear(renderer);
@@ -2005,232 +2315,485 @@ static void redraw(VkEmulator *emulator) {
         VkEmulatorWidget *widget = &emulator->widgets[index];
         if (widget->kind == VK_EMULATOR_SCENE3D)
             render_3d_scene(renderer, emulator, widget);
+        else if (widget->turn_period > 0) {
+            if (!widget->turn_texture) {
+                widget->turn_texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_RGBA8888,
+                        SDL_TEXTUREACCESS_TARGET, (int)ceilf(widget->width), (int)ceilf(widget->height));
+                if (!widget->turn_texture ||
+                        !SDL_SetTextureBlendMode((SDL_Texture *)widget->turn_texture, SDL_BLENDMODE_BLEND)) {
+                    snprintf(error, error_size, "Could not create rotating control: %s", SDL_GetError());
+                    return 0;
+                }
+            }
+            if (!SDL_SetRenderTarget(renderer, (SDL_Texture *)widget->turn_texture)) {
+                snprintf(error, error_size, "Could not render rotating control: %s", SDL_GetError());
+                return 0;
+            }
+            if (!SDL_SetRenderDrawColor(renderer, 0, 0, 0, 0) || !SDL_RenderClear(renderer)) {
+                snprintf(error, error_size, "Could not clear rotating control: %s", SDL_GetError());
+                return 0;
+            }
+            VkEmulatorWidget local = *widget;
+            local.x = local.y = 0;
+            draw_widget(renderer, &local);
+            if (!SDL_SetRenderTarget(renderer, NULL)) {
+                snprintf(error, error_size, "Could not restore UI renderer: %s", SDL_GetError());
+                return 0;
+            }
+            uint64_t now = SDL_GetTicksNS();
+            if (!widget->turn_started_ns) widget->turn_started_ns = now;
+            double elapsed = (double)(now - widget->turn_started_ns) / 1000000000.0;
+            widget->turn_angle = (float)(fmod(elapsed, widget->turn_period) * 360.0 / widget->turn_period);
+            SDL_FRect bounds = {widget->x, widget->y, widget->width, widget->height};
+            if (!SDL_RenderTextureRotated(renderer, (SDL_Texture *)widget->turn_texture,
+                    NULL, &bounds, widget->turn_angle, NULL, SDL_FLIP_NONE)) {
+                snprintf(error, error_size, "Could not draw rotating control: %s", SDL_GetError());
+                return 0;
+            }
+        }
         else
             draw_widget(renderer, widget);
     }
     SDL_RenderPresent(renderer);
+    return 1;
+}
+
+static void destroy_sdl_resources(VkEmulator *emulator) {
+    if (!emulator) return;
+    if (emulator->window) SDL_StopTextInput((SDL_Window *)emulator->window);
+    for (size_t index = 0; index < emulator->widget_count; index++) {
+        if (emulator->widgets[index].turn_texture) {
+            SDL_DestroyTexture((SDL_Texture *)emulator->widgets[index].turn_texture);
+            emulator->widgets[index].turn_texture = NULL;
+        }
+    }
+    if (emulator->renderer) SDL_DestroyRenderer((SDL_Renderer *)emulator->renderer);
+    if (emulator->window) SDL_DestroyWindow((SDL_Window *)emulator->window);
+    emulator->renderer = NULL;
+    emulator->window = NULL;
+}
+
+static int create_sdl_window(VkEmulator *emulator, char *error,
+        size_t error_size) {
+    if (!video_initialized) {
+        if (!SDL_InitSubSystem(SDL_INIT_VIDEO)) {
+            snprintf(error, error_size, "Could not initialize SDL3: %s",
+                    SDL_GetError());
+            return 0;
+        }
+        video_initialized = 1;
+    }
+    SDL_Window *window = SDL_CreateWindow(emulator->title, emulator->width,
+            emulator->height, 0);
+    if (!window) {
+        snprintf(error, error_size, "Could not create the Vektkove window: %s",
+                SDL_GetError());
+        return 0;
+    }
+    SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);
+    if (!renderer) {
+        snprintf(error, error_size,
+                "Could not create the Vektkove renderer: %s", SDL_GetError());
+        SDL_DestroyWindow(window);
+        return 0;
+    }
+    emulator->window = window;
+    emulator->renderer = renderer;
+    SDL_StartTextInput(window);
+    if (!redraw(emulator, error, error_size)) {
+        destroy_sdl_resources(emulator);
+        return 0;
+    }
+    return 1;
+}
+
+static void remove_active_wait(size_t index, int success, const char *error) {
+    std::shared_ptr<VkUiRequest> request = active_ui_waits[index];
+    active_ui_waits.erase(active_ui_waits.begin() + (ptrdiff_t)index);
+    complete_ui_request(request, success, error);
+}
+
+static void process_ui_requests(void) {
+    for (;;) {
+        std::shared_ptr<VkUiRequest> request;
+        {
+            std::lock_guard<std::mutex> lock(ui_request_mutex);
+            if (pending_ui_requests.empty()) break;
+            request = pending_ui_requests.front();
+            pending_ui_requests.pop_front();
+        }
+        if (request->kind == VkUiRequestKind::Wait) {
+            char error[512] = {0};
+            if (!request->emulator->window &&
+                    !create_sdl_window(request->emulator, error, sizeof(error))) {
+                complete_ui_request(request, 0, error);
+                continue;
+            }
+            if (!redraw(request->emulator, error, sizeof(error))) {
+                complete_ui_request(request, 0, error);
+                continue;
+            }
+            try {
+                active_ui_waits.push_back(request);
+            } catch (const std::bad_alloc &) {
+                complete_ui_request(request, 0,
+                        "Could not register the UI event waiter.");
+            }
+        } else if (request->kind == VkUiRequestKind::ShowMessage) {
+            if (!request->emulator->window || !request->message ||
+                    !SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION,
+                            "Vektkove", request->message,
+                            (SDL_Window *)request->emulator->window)) {
+                char error[512];
+                snprintf(error, sizeof(error), "Could not show UI message: %s",
+                        SDL_GetError());
+                complete_ui_request(request, 0, error);
+            } else {
+                complete_ui_request(request, 1, NULL);
+            }
+        } else {
+            destroy_sdl_resources(request->emulator);
+            complete_ui_request(request, 1, NULL);
+        }
+    }
+}
+
+static SDL_WindowID event_window_id(const SDL_Event *event) {
+    switch (event->type) {
+        case SDL_EVENT_WINDOW_EXPOSED:
+        case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+            return event->window.windowID;
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            return event->button.windowID;
+        case SDL_EVENT_MOUSE_MOTION:
+            return event->motion.windowID;
+        case SDL_EVENT_MOUSE_WHEEL:
+            return event->wheel.windowID;
+        case SDL_EVENT_KEY_DOWN:
+            return event->key.windowID;
+        case SDL_EVENT_TEXT_INPUT:
+            return event->text.windowID;
+        default:
+            return 0;
+    }
+}
+
+static size_t active_wait_for_event(const SDL_Event *event) {
+    SDL_WindowID window_id = event_window_id(event);
+    if (!window_id)
+        return active_ui_waits.size() == 1 ? 0 : SIZE_MAX;
+    for (size_t index = 0; index < active_ui_waits.size(); index++) {
+        SDL_Window *window = (SDL_Window *)active_ui_waits[index]->emulator->window;
+        if (window && SDL_GetWindowID(window) == window_id) return index;
+    }
+    return SIZE_MAX;
+}
+
+static void handle_ui_event(const SDL_Event *event) {
+    if (event->type == SDL_EVENT_QUIT) {
+        while (!active_ui_waits.empty()) {
+            *active_ui_waits.back()->event = {};
+            active_ui_waits.back()->event->closed = 1;
+            remove_active_wait(active_ui_waits.size() - 1, 1, NULL);
+        }
+        return;
+    }
+    size_t active_index = active_wait_for_event(event);
+    if (active_index == SIZE_MAX) return;
+    std::shared_ptr<VkUiRequest> request = active_ui_waits[active_index];
+    VkEmulator *emulator = request->emulator;
+    VkEmulatorEvent *result = request->event;
+    char error[512] = {0};
+    int changed = 0;
+    if (event->type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
+        result->closed = 1;
+        remove_active_wait(active_index, 1, NULL);
+        return;
+    }
+    if (event->type == SDL_EVENT_WINDOW_EXPOSED) {
+        changed = 1;
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            event->button.button == SDL_BUTTON_LEFT) {
+        for (size_t index = 0; index < emulator->widget_count; index++) {
+            VkEmulatorWidget *widget = &emulator->widgets[index];
+            if (widget->kind != VK_EMULATOR_SCENE3D ||
+                    !point_in_widget(widget, event->button.x,
+                            event->button.y))
+                continue;
+            emulator->camera_dragging = 1;
+            emulator->camera_drag_x = event->button.x;
+            emulator->camera_drag_y = event->button.y;
+            emulator->camera_drag_yaw = emulator->camera_yaw;
+            emulator->camera_drag_pitch = emulator->camera_pitch;
+            emulator->camera_drag_moved = 0;
+            changed = 1;
+            break;
+        }
+        if (!emulator->camera_dragging) {
+            emulator->focused_widget = SIZE_MAX;
+            for (size_t index = emulator->widget_count; index > 0; index--) {
+                VkEmulatorWidget *widget = &emulator->widgets[index - 1];
+                float x = event->button.x, y = event->button.y;
+                if (widget->turn_period > 0) {
+                    float cx = widget->x + widget->width / 2;
+                    float cy = widget->y + widget->height / 2;
+                    float radians = -widget->turn_angle *
+                            (float)(3.14159265358979323846 / 180.0);
+                    float dx = x - cx, dy = y - cy;
+                    x = cx + dx * cosf(radians) - dy * sinf(radians);
+                    y = cy + dx * sinf(radians) + dy * cosf(radians);
+                }
+                if (!point_in_widget(widget, x, y)) continue;
+                if (widget->kind == VK_EMULATOR_INPUT) {
+                    emulator->focused_widget = index - 1;
+                    changed = 1;
+                } else if (widget->kind == VK_EMULATOR_BUTTON) {
+                    result->button_id = widget->id;
+                    result->button_index_plus_one = index;
+                    remove_active_wait(active_index, 1, NULL);
+                    return;
+                }
+                break;
+            }
+        }
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+            event->button.button == SDL_BUTTON_RIGHT &&
+            emulator->voxel_step > 0) {
+        for (size_t index = 0; index < emulator->widget_count; index++) {
+            VkEmulatorWidget *widget = &emulator->widgets[index];
+            if (widget->kind == VK_EMULATOR_SCENE3D &&
+                    point_in_widget(widget, event->button.x,
+                            event->button.y)) {
+                if (!edit_voxel_at(emulator, event->button.x,
+                        event->button.y, 1)) {
+                    snprintf(error, sizeof(error), "Could not place a voxel.");
+                    remove_active_wait(active_index, 0, error);
+                    return;
+                }
+                changed = 1;
+                break;
+            }
+        }
+    } else if (event->type == SDL_EVENT_MOUSE_BUTTON_UP) {
+        if (event->button.button == SDL_BUTTON_LEFT &&
+                emulator->camera_dragging && emulator->voxel_step > 0 &&
+                !emulator->camera_drag_moved &&
+                !edit_voxel_at(emulator, event->button.x,
+                        event->button.y, 0)) {
+            snprintf(error, sizeof(error), "Could not remove a voxel.");
+            remove_active_wait(active_index, 0, error);
+            return;
+        }
+        emulator->camera_dragging = 0;
+    } else if (event->type == SDL_EVENT_MOUSE_MOTION &&
+            emulator->camera_dragging) {
+        float dx = event->motion.x - emulator->camera_drag_x;
+        float dy = event->motion.y - emulator->camera_drag_y;
+        if (hypotf(dx, dy) > 3) emulator->camera_drag_moved = 1;
+        emulator->camera_yaw = emulator->camera_drag_yaw - dx * 0.008f;
+        emulator->camera_pitch = fmaxf(-1.45f,
+                fminf(1.45f, emulator->camera_drag_pitch + dy * 0.008f));
+        changed = 1;
+    } else if (event->type == SDL_EVENT_MOUSE_WHEEL) {
+        emulator->camera_distance = fmaxf(0.5f, fminf(5000,
+                emulator->camera_distance * expf(event->wheel.y * 0.01f)));
+        changed = 1;
+    } else if (event->type == SDL_EVENT_KEY_DOWN) {
+        const char *name = key_name(event->key.key);
+        if (name && !event->key.repeat) {
+            if (emulator->voxel_step > 0) {
+                VkEmulatorVector3 forward = vector3(
+                        -sinf(emulator->camera_yaw), 0,
+                        -cosf(emulator->camera_yaw));
+                VkEmulatorVector3 right = vector3(cosf(emulator->camera_yaw),
+                        0, -sinf(emulator->camera_yaw));
+                VkEmulatorVector3 movement = vector3(0, 0, 0);
+                int camera_move = 1;
+                if (!strcmp(name, "w")) movement = forward;
+                else if (!strcmp(name, "s")) movement = vector3_scale(forward, -1);
+                else if (!strcmp(name, "d")) movement = right;
+                else if (!strcmp(name, "a")) movement = vector3_scale(right, -1);
+                else if (!strcmp(name, "e") || !strcmp(name, "space"))
+                    movement = vector3(0, 1, 0);
+                else if (!strcmp(name, "q")) movement = vector3(0, -1, 0);
+                else camera_move = 0;
+                if (camera_move) {
+                    emulator->camera_target_x += movement.x * emulator->voxel_step;
+                    emulator->camera_target_y += movement.y * emulator->voxel_step;
+                    emulator->camera_target_z += movement.z * emulator->voxel_step;
+                    changed = 1;
+                }
+            }
+            for (size_t index = 0; index < emulator->key_move_count; index++) {
+                VkEmulatorKeyMove *move = &emulator->key_moves[index];
+                if (strcmp(move->key, name)) continue;
+                int moved = move->is_3d ?
+                        vk_emulator_move_3d(emulator, move->id, move->x,
+                                move->y, move->z) :
+                        vk_emulator_move_2d(emulator, move->id, move->x,
+                                move->y);
+                if (!moved) {
+                    snprintf(error, sizeof(error),
+                            "Could not apply key movement to %s.", move->id);
+                    remove_active_wait(active_index, 0, error);
+                    return;
+                }
+                snprintf(result->key, sizeof(result->key), "%s", name);
+                changed = 1;
+            }
+            for (size_t index = 0; index < emulator->key_action_count; index++) {
+                VkEmulatorKeyAction *action = &emulator->key_actions[index];
+                if (strcmp(action->key, name)) continue;
+                if (action->message) result->shortcut_message = action->message;
+                else vk_emulator_queue_tone(action->frequency, action->duration);
+                snprintf(result->key, sizeof(result->key), "%s", name);
+                break;
+            }
+            if (result->key[0]) {
+                remove_active_wait(active_index, 1, NULL);
+                return;
+            }
+        }
+        if (emulator->focused_widget < emulator->widget_count &&
+                event->key.key == SDLK_BACKSPACE) {
+            VkEmulatorWidget *widget =
+                    &emulator->widgets[emulator->focused_widget];
+            size_t length = strlen(widget->value ? widget->value : "");
+            while (length &&
+                    ((unsigned char)widget->value[length - 1] & 0xc0) == 0x80)
+                length--;
+            if (length) {
+                widget->value[--length] = '\0';
+                changed = 1;
+            }
+        }
+    } else if (event->type == SDL_EVENT_TEXT_INPUT && event->text.text &&
+            emulator->focused_widget < emulator->widget_count) {
+        VkEmulatorWidget *widget =
+                &emulator->widgets[emulator->focused_widget];
+        size_t old_length = strlen(widget->value ? widget->value : "");
+        size_t added_length = strlen(event->text.text);
+        if (old_length > 4096 || added_length > 4096 - old_length) {
+            snprintf(error, sizeof(error),
+                    "UI input exceeds the 4096-byte limit.");
+            remove_active_wait(active_index, 0, error);
+            return;
+        }
+        char *grown = realloc(widget->value, old_length + added_length + 1);
+        if (!grown) {
+            snprintf(error, sizeof(error),
+                    "Out of memory while editing a UI input.");
+            remove_active_wait(active_index, 0, error);
+            return;
+        }
+        memcpy(grown + old_length, event->text.text, added_length + 1);
+        widget->value = grown;
+        changed = 1;
+    }
+    if (changed && !redraw(emulator, error, sizeof(error)))
+        remove_active_wait(active_index, 0, error);
+}
+
+void vk_emulator_host_start(void) {
+    std::lock_guard<std::mutex> lock(ui_host_state_mutex);
+    ui_host_thread = std::this_thread::get_id();
+    ui_host_active = 1;
+}
+
+void vk_emulator_host_pump(int timeout_ms) {
+    if (!on_ui_host_thread()) return;
+    process_ui_requests();
+    int saw_event = 0;
+    if (video_initialized && !active_ui_waits.empty()) {
+        SDL_Event event;
+        if (SDL_PollEvent(&event)) saw_event = 1;
+        else if (timeout_ms > 0)
+            saw_event = SDL_WaitEventTimeout(&event, timeout_ms);
+        if (saw_event) {
+            handle_ui_event(&event);
+            while (!active_ui_waits.empty() && SDL_PollEvent(&event))
+                handle_ui_event(&event);
+        }
+    } else if (timeout_ms > 0) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(timeout_ms));
+    }
+    if (!saw_event) {
+        for (size_t index = 0; index < active_ui_waits.size();) {
+            std::shared_ptr<VkUiRequest> request = active_ui_waits[index];
+            VkEmulator *emulator = request->emulator;
+            if (emulator->frames_enabled) {
+                request->event->frame_tick = 1;
+                request->event->delta_time = frame_delta(emulator);
+                remove_active_wait(index, 1, NULL);
+            } else {
+                char error[512] = {0};
+                if (emulator->animated_widgets &&
+                        !redraw(emulator, error, sizeof(error))) {
+                    remove_active_wait(index, 0, error);
+                } else {
+                    index++;
+                }
+            }
+        }
+    }
+    process_ui_requests();
+    flush_queued_sounds();
+}
+
+void vk_emulator_host_stop(void) {
+    if (!on_ui_host_thread()) return;
+    vk_emulator_host_pump(0);
+    while (!active_ui_waits.empty()) {
+        VkEmulator *emulator = active_ui_waits.back()->emulator;
+        destroy_sdl_resources(emulator);
+        remove_active_wait(active_ui_waits.size() - 1, 0,
+                "The SDL UI host stopped before the window was closed.");
+    }
+    close_audio();
+    if (video_initialized) {
+        SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        video_initialized = 0;
+    }
+    std::lock_guard<std::mutex> lock(ui_host_state_mutex);
+    ui_host_active = 0;
+    ui_host_thread = std::thread::id();
 }
 
 int vk_emulator_wait(VkEmulator *emulator, VkEmulatorEvent *result,
         char *error, size_t error_size) {
-    if (!emulator || !result || !emulator->title) {
-        snprintf(error, error_size, "Invalid UI emulator state.");
+    if (!emulator || !result || !emulator->title || !error || !error_size) {
+        if (error && error_size)
+            snprintf(error, error_size, "Invalid UI emulator state.");
         return 0;
     }
     memset(result, 0, sizeof(*result));
-    if (!emulator->window) {
-        if (!SDL_Init(SDL_INIT_VIDEO)) {
-            snprintf(error, error_size, "Could not initialize SDL3: %s", SDL_GetError());
-            return 0;
-        }
-        SDL_Window *window = SDL_CreateWindow(emulator->title, emulator->width,
-                                              emulator->height, 0);
-        if (!window) {
-            snprintf(error, error_size, "Could not create the Vektkove window: %s", SDL_GetError());
-            SDL_Quit();
-            return 0;
-        }
-        SDL_Renderer *renderer = SDL_CreateRenderer(window, NULL);
-        if (!renderer) {
-            snprintf(error, error_size, "Could not create the Vektkove renderer: %s", SDL_GetError());
-            SDL_DestroyWindow(window);
-            SDL_Quit();
-            return 0;
-        }
-        emulator->window = window;
-        emulator->renderer = renderer;
-        flush_queued_sounds();
-        SDL_StartTextInput(window);
-    }
-    redraw(emulator);
-    for (;;) {
-        SDL_Event event;
-        int timeout = emulator->frames_enabled ? 16 : -1;
-        if (!SDL_WaitEventTimeout(&event, timeout)) {
-            if (!emulator->frames_enabled) {
-                snprintf(error, error_size, "SDL event wait failed: %s", SDL_GetError());
-                return 0;
-            }
-            result->frame_tick = 1;
-            result->delta_time = frame_delta(emulator);
-            return 1;
-        }
-        int changed = 0;
-        do {
-            if (event.type == SDL_EVENT_QUIT || event.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) {
-                result->closed = 1;
-                return 1;
-            }
-            if (event.type == SDL_EVENT_WINDOW_EXPOSED) {
-                changed = 1;
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN && event.button.button == SDL_BUTTON_LEFT) {
-                for (size_t index = 0; index < emulator->widget_count; index++) {
-                    VkEmulatorWidget *widget = &emulator->widgets[index];
-                    if (widget->kind != VK_EMULATOR_SCENE3D ||
-                            !point_in_widget(widget, event.button.x,
-                                    event.button.y))
-                        continue;
-                    emulator->camera_dragging = 1;
-                    emulator->camera_drag_x = event.button.x;
-                    emulator->camera_drag_y = event.button.y;
-                    emulator->camera_drag_yaw = emulator->camera_yaw;
-                    emulator->camera_drag_pitch = emulator->camera_pitch;
-                    emulator->camera_drag_moved = 0;
-                    changed = 1;
-                    break;
-                }
-                if (emulator->camera_dragging) continue;
-                emulator->focused_widget = SIZE_MAX;
-                for (size_t index = emulator->widget_count; index > 0; index--) {
-                    VkEmulatorWidget *widget = &emulator->widgets[index - 1];
-                    if (event.button.x < widget->x || event.button.x > widget->x + widget->width ||
-                            event.button.y < widget->y || event.button.y > widget->y + widget->height)
-                        continue;
-                    if (widget->kind == VK_EMULATOR_INPUT) {
-                        emulator->focused_widget = index - 1;
-                        changed = 1;
-                    } else if (widget->kind == VK_EMULATOR_BUTTON && widget->id) {
-                        result->button_id = widget->id;
-                        return 1;
-                    }
-                    break;
-                }
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-                    event.button.button == SDL_BUTTON_RIGHT &&
-                    emulator->voxel_step > 0) {
-                for (size_t index = 0; index < emulator->widget_count; index++) {
-                    VkEmulatorWidget *widget = &emulator->widgets[index];
-                    if (widget->kind == VK_EMULATOR_SCENE3D &&
-                            point_in_widget(widget, event.button.x,
-                                    event.button.y)) {
-                        if (!edit_voxel_at(emulator, event.button.x,
-                                event.button.y, 1)) {
-                            snprintf(error, error_size,
-                                    "Could not place a voxel.");
-                            return 0;
-                        }
-                        changed = 1;
-                        break;
-                    }
-                }
-            } else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP) {
-                if (event.button.button == SDL_BUTTON_LEFT &&
-                        emulator->camera_dragging &&
-                        emulator->voxel_step > 0 &&
-                        !emulator->camera_drag_moved &&
-                        !edit_voxel_at(emulator, event.button.x,
-                                event.button.y, 0)) {
-                    snprintf(error, error_size, "Could not remove a voxel.");
-                    return 0;
-                }
-                emulator->camera_dragging = 0;
-            } else if (event.type == SDL_EVENT_MOUSE_MOTION &&
-                    emulator->camera_dragging) {
-                float dx = (float)event.motion.x - emulator->camera_drag_x;
-                float dy = (float)event.motion.y - emulator->camera_drag_y;
-                if (hypotf(dx, dy) > 3) emulator->camera_drag_moved = 1;
-                emulator->camera_yaw = emulator->camera_drag_yaw - dx * 0.008f;
-                emulator->camera_pitch = fmaxf(-1.45f,
-                        fminf(1.45f, emulator->camera_drag_pitch + dy * 0.008f));
-                changed = 1;
-            } else if (event.type == SDL_EVENT_MOUSE_WHEEL) {
-                emulator->camera_distance = fmaxf(0.5f, fminf(5000,
-                        emulator->camera_distance * expf(event.wheel.y * 0.01f)));
-                changed = 1;
-            } else if (event.type == SDL_EVENT_KEY_DOWN) {
-                const char *name = key_name(event.key.key);
-                if (name && !event.key.repeat) {
-                    if (emulator->voxel_step > 0) {
-                        VkEmulatorVector3 forward = vector3(
-                                -sinf(emulator->camera_yaw), 0,
-                                -cosf(emulator->camera_yaw));
-                        VkEmulatorVector3 right = vector3(
-                                cosf(emulator->camera_yaw), 0,
-                                -sinf(emulator->camera_yaw));
-                        VkEmulatorVector3 movement = vector3(0, 0, 0);
-                        int camera_move = 1;
-                        if (!strcmp(name, "w"))
-                            movement = forward;
-                        else if (!strcmp(name, "s"))
-                            movement = vector3_scale(forward, -1);
-                        else if (!strcmp(name, "d"))
-                            movement = right;
-                        else if (!strcmp(name, "a"))
-                            movement = vector3_scale(right, -1);
-                        else if (!strcmp(name, "e") || !strcmp(name, "space"))
-                            movement = vector3(0, 1, 0);
-                        else if (!strcmp(name, "q"))
-                            movement = vector3(0, -1, 0);
-                        else
-                            camera_move = 0;
-                        if (camera_move) {
-                            emulator->camera_target_x += movement.x *
-                                    emulator->voxel_step;
-                            emulator->camera_target_y += movement.y *
-                                    emulator->voxel_step;
-                            emulator->camera_target_z += movement.z *
-                                    emulator->voxel_step;
-                            changed = 1;
-                        }
-                    }
-                    for (size_t index = 0; index < emulator->key_move_count; index++) {
-                        VkEmulatorKeyMove *move = &emulator->key_moves[index];
-                        if (strcmp(move->key, name)) continue;
-                        int moved = move->is_3d ?
-                                vk_emulator_move_3d(emulator, move->id,
-                                        move->x, move->y, move->z) :
-                                vk_emulator_move_2d(emulator, move->id,
-                                        move->x, move->y);
-                        if (!moved) {
-                            snprintf(error, error_size,
-                                    "Could not apply key movement to %s.",
-                                    move->id);
-                            return 0;
-                        }
-                        snprintf(result->key, sizeof(result->key), "%s", name);
-                        changed = 1;
-                    }
-                    if (result->key[0]) return 1;
-                }
-                if (emulator->focused_widget < emulator->widget_count &&
-                        event.key.key == SDLK_BACKSPACE) {
-                    VkEmulatorWidget *widget = &emulator->widgets[emulator->focused_widget];
-                    size_t length = strlen(widget->value);
-                    while (length && ((unsigned char)widget->value[length - 1] & 0xc0) == 0x80) length--;
-                    if (length) {
-                        length--;
-                        widget->value[length] = '\0';
-                        changed = 1;
-                    }
-                }
-            } else if (event.type == SDL_EVENT_TEXT_INPUT && event.text.text &&
-                       emulator->focused_widget < emulator->widget_count) {
-                VkEmulatorWidget *widget = &emulator->widgets[emulator->focused_widget];
-                size_t old_length = strlen(widget->value ? widget->value : "");
-                size_t added_length = strlen(event.text.text);
-                if (old_length > 4096 || added_length > 4096 - old_length) {
-                    snprintf(error, error_size, "UI input exceeds the 4096-byte limit.");
-                    return 0;
-                }
-                char *grown = realloc(widget->value, old_length + added_length + 1);
-                if (!grown) {
-                    snprintf(error, error_size, "Out of memory while editing a UI input.");
-                    return 0;
-                }
-                memcpy(grown + old_length, event.text.text, added_length + 1);
-                widget->value = grown;
-                changed = 1;
-            }
-        } while (SDL_PollEvent(&event));
-        if (changed) redraw(emulator);
-    }
+    std::shared_ptr<VkUiRequest> request =
+            create_ui_request(error, error_size);
+    if (!request) return 0;
+    request->kind = VkUiRequestKind::Wait;
+    request->emulator = emulator;
+    request->event = result;
+    request->error = error;
+    request->error_size = error_size;
+    return submit_ui_request(request);
 }
 
 #else
 
-void vk_emulator_queue_tone(float frequency, float seconds) { (void)frequency; (void)seconds; }
-void vk_emulator_queue_sound(const char *wav_path) { (void)wav_path; }
+int vk_emulator_queue_tone(float frequency, float seconds) { (void)frequency; (void)seconds; return 1; }
+int vk_emulator_queue_sound(const char *wav_path) { (void)wav_path; return 1; }
+void vk_emulator_flush_audio(void) {}
+int vk_emulator_set_last_button_message(VkEmulator *emulator, const char *message) { (void)emulator; (void)message; return 0; }
+int vk_emulator_set_last_auto_turn(VkEmulator *emulator, float seconds) { (void)emulator; (void)seconds; return 0; }
+char *vk_emulator_button_message(const VkEmulator *emulator, size_t index) { (void)emulator; (void)index; return NULL; }
+int vk_emulator_show_message(VkEmulator *emulator, const char *message, char *error, size_t error_size) { (void)emulator; (void)message; snprintf(error, error_size, "This build does not include the SDL3 UI emulator."); return 0; }
+int vk_emulator_set_key_shortcut(VkEmulator *emulator, const char *key, const char *message) { (void)emulator; (void)key; (void)message; return 0; }
+int vk_emulator_set_key_note(VkEmulator *emulator, const char *key, int note, float duration) { (void)emulator; (void)key; (void)note; (void)duration; return 0; }
 int vk_emulator_available(void) { return 0; }
+void vk_emulator_host_start(void) {}
+void vk_emulator_host_pump(int timeout_ms) { (void)timeout_ms; }
+void vk_emulator_host_stop(void) {}
 void vk_emulator_init(VkEmulator *emulator) {
     if (emulator) memset(emulator, 0, sizeof(*emulator));
 }

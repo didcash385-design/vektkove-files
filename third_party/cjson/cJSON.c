@@ -89,7 +89,11 @@ typedef struct {
     const unsigned char *json;
     size_t position;
 } error;
+#ifdef VEKTKOVE_CJSON_THREAD_LOCAL
+static thread_local error global_error = { NULL, 0 };
+#else
 static error global_error = { NULL, 0 };
+#endif
 
 CJSON_PUBLIC(const char *) cJSON_GetErrorPtr(void)
 {

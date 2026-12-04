@@ -9,7 +9,8 @@
 #include "vkcompat.h"
 
 
-typedef enum { F_IF, F_WHILE, F_FOR, F_TRY } Kind;
+typedef enum { F_IF, F_WHILE, F_FOR, F_TRY, F_FUNCTION } Kind;
+typedef enum { INDENT_EXPLICIT, INDENT_PENDING, INDENT_INFERRED } IndentationState;
 
 typedef struct {
     Kind kind;
@@ -18,6 +19,8 @@ typedef struct {
     int has_else;
     int in_catch;
     size_t line;
+    size_t indentation;
+    IndentationState indentation_state;
     char counter[64];
     char step[64];
 } Frame;
@@ -226,6 +229,70 @@ static char *dup_text(const char *text, size_t length) {
 
 static char *parse_or(Parser *p);
 
+static char *function_call(Parser *p, const char *name, size_t name_length) {
+    Ctx *c = p->c;
+    char **arguments = NULL;
+    size_t count = 0, capacity = 0;
+    int ok = 1;
+    p->pos++;
+    skip(p);
+    if (p->s[p->pos] != ')') {
+        while (ok) {
+            if (count == 253) { ok = fail(c, "function call has too many arguments."); break; }
+            char *value = parse_or(p);
+            if (!value) { ok = 0; break; }
+            char *temp = new_temp(c);
+            if (!temp) { free(value); ok = fail(c, "out of memory."); break; }
+            ok = emit(c, "set %s %s", temp, value);
+            free(value);
+            if (!ok) { free(temp); break; }
+            if (count == capacity) {
+                size_t next = capacity ? capacity * 2 : 4;
+                char **grown = realloc(arguments, next * sizeof(*arguments));
+                if (!grown) { free(temp); ok = fail(c, "out of memory."); break; }
+                arguments = grown;
+                capacity = next;
+            }
+            arguments[count++] = temp;
+            skip(p);
+            if (p->s[p->pos] != ',') break;
+            p->pos++;
+            skip(p);
+            if (p->s[p->pos] == ')') { ok = fail(c, "expected an argument after ','."); break; }
+        }
+    }
+    if (ok && p->s[p->pos] != ')') ok = fail(c, "expected ')' after function arguments.");
+    if (ok) p->pos++;
+
+    char *result = NULL, *temp = ok ? new_temp(c) : NULL;
+    if (ok && !temp) ok = fail(c, "out of memory.");
+    if (ok) {
+        size_t length = 6 + strlen(temp) + name_length;
+        for (size_t i = 0; i < count; i++) length += 2 + strlen(arguments[i]);
+        char *instruction = malloc(length + 1);
+        if (!instruction) ok = fail(c, "out of memory.");
+        else {
+            int written = snprintf(instruction, length + 1, "call %s %.*s", temp, (int)name_length, name);
+            size_t used = (size_t)written;
+            for (size_t i = 0; i < count; i++) {
+                written = snprintf(instruction + used, length + 1 - used, " $%s", arguments[i]);
+                used += (size_t)written;
+            }
+            ok = emit_raw(c, instruction, used);
+            free(instruction);
+        }
+        if (ok) {
+            result = malloc(strlen(temp) + 2);
+            if (result) snprintf(result, strlen(temp) + 2, "$%s", temp);
+            else fail(c, "out of memory.");
+        }
+    }
+    free(temp);
+    for (size_t i = 0; i < count; i++) free(arguments[i]);
+    free(arguments);
+    return result;
+}
+
 static char *binary(Parser *p, const char *op, char *left, char *right) {
     if (!left || !right) { free(left); free(right); return NULL; }
     char *temp = new_temp(p->c);
@@ -301,6 +368,9 @@ static char *parse_primary(Parser *p) {
         size_t start = p->pos;
         while (ident_char(p->s[p->pos])) p->pos++;
         size_t length = p->pos - start;
+        skip(p);
+        if (p->s[p->pos] == '(')
+            return function_call(p, p->s + start - (dollar ? 1 : 0), length + (dollar ? 1 : 0));
         if (!dollar) {
             if (word_equals(p->s + start, length, "true")) return dup_text("1", 1);
             if (word_equals(p->s + start, length, "false")) return dup_text("0", 1);
@@ -380,23 +450,56 @@ static char *parse_add(Parser *p) {
     return left;
 }
 
+static const char *comparison_operator(Parser *p, size_t *width) {
+    skip(p);
+    const char *s = p->s + p->pos;
+    *width = 2;
+    if (!strncmp(s, "==", 2)) return "equal";
+    if (!strncmp(s, "!=", 2)) return "not_equal";
+    if (!strncmp(s, "<=", 2)) return "less_equal";
+    if (!strncmp(s, ">=", 2)) return "greater_equal";
+    *width = 1;
+    if (*s == '<') return "less";
+    if (*s == '>') return "greater";
+    return NULL;
+}
+
 static char *parse_cmp(Parser *p) {
     char *left = parse_add(p);
-    while (left) {
-        skip(p);
-        const char *s = p->s + p->pos, *op = NULL;
-        size_t width = 1;
-        if (!strncmp(s, "==", 2)) { op = "equal"; width = 2; }
-        else if (!strncmp(s, "!=", 2)) { op = "not_equal"; width = 2; }
-        else if (!strncmp(s, "<=", 2)) { op = "less_equal"; width = 2; }
-        else if (!strncmp(s, ">=", 2)) { op = "greater_equal"; width = 2; }
-        else if (*s == '<') op = "less";
-        else if (*s == '>') op = "greater";
-        if (!op) break;
+    if (!left) return NULL;
+    size_t width;
+    const char *op = comparison_operator(p, &width);
+    if (!op) return left;
+    char *previous = new_temp(p->c);
+    char *current = new_temp(p->c);
+    char *result = new_temp(p->c);
+    int ok = previous && current && result;
+    if (!ok) fail(p->c, "out of memory.");
+    if (ok) ok = emit(p->c, "set %s %s", previous, left);
+    free(left);
+    while (ok && op) {
         p->pos += width;
-        left = binary(p, op, left, parse_add(p));
+        char *right = parse_add(p);
+        if (!right) { ok = 0; break; }
+        ok = emit(p->c, "set %s %s", current, right) &&
+            emit(p->c, "set %s $%s", result, previous) &&
+            emit(p->c, "%s %s $%s", op, result, current) &&
+            emit(p->c, "unless $%s %s_end", result, result) &&
+            emit(p->c, "set %s $%s", previous, current);
+        free(right);
+        if (ok) op = comparison_operator(p, &width);
     }
-    return left;
+    if (ok) ok = emit(p->c, "label %s_end", result);
+    char *operand = NULL;
+    if (ok) {
+        operand = malloc(strlen(result) + 2);
+        if (operand) snprintf(operand, strlen(result) + 2, "$%s", result);
+        else fail(p->c, "out of memory.");
+    }
+    free(previous);
+    free(current);
+    free(result);
+    return operand;
 }
 
 static char *parse_not(Parser *p) {
@@ -408,6 +511,30 @@ static char *parse_not(Parser *p) {
     return parse_cmp(p);
 }
 
+static char *logical(Parser *p, char *left, int is_and, char *(*parse_right)(Parser *)) {
+    char *temp = new_temp(p->c);
+    if (!temp) { free(left); fail(p->c, "out of memory."); return NULL; }
+    int ok = emit(p->c, "set %s %s", temp, left) &&
+        emit(p->c, "not %s", temp) && emit(p->c, "not %s", temp) &&
+        emit(p->c, "%s $%s %s_end", is_and ? "unless" : "if", temp, temp);
+    free(left);
+    char *right = ok ? parse_right(p) : NULL;
+    if (right) {
+        ok = emit(p->c, "set %s %s", temp, right) &&
+            emit(p->c, "not %s", temp) && emit(p->c, "not %s", temp) &&
+            emit(p->c, "label %s_end", temp);
+        free(right);
+    } else ok = 0;
+    char *result = NULL;
+    if (ok) {
+        result = malloc(strlen(temp) + 2);
+        if (result) snprintf(result, strlen(temp) + 2, "$%s", temp);
+        else fail(p->c, "out of memory.");
+    }
+    free(temp);
+    return result;
+}
+
 static char *parse_and(Parser *p) {
     char *left = parse_not(p);
     while (left) {
@@ -415,7 +542,7 @@ static char *parse_and(Parser *p) {
         if (at_word(p, "and")) p->pos += 3;
         else if (p->s[p->pos] == '&' && p->s[p->pos + 1] == '&') p->pos += 2;
         else break;
-        left = binary(p, "and", left, parse_not(p));
+        left = logical(p, left, 1, parse_not);
     }
     return left;
 }
@@ -427,7 +554,7 @@ static char *parse_or(Parser *p) {
         if (at_word(p, "or")) p->pos += 2;
         else if (p->s[p->pos] == '|' && p->s[p->pos + 1] == '|') p->pos += 2;
         else break;
-        left = binary(p, "or", left, parse_and(p));
+        left = logical(p, left, 0, parse_and);
     }
     return left;
 }
@@ -491,8 +618,6 @@ static int valid_identifier(const char *text, size_t length) {
     return 1;
 }
 
-static int step_is_negative(const char *step) { return step[0] == '-'; }
-
 static int store_operand(Ctx *c, char *destination, size_t size, const char *operand) {
     if (strlen(operand) >= size) return fail(c, "expression is too long here; assign it to a variable first.");
     strcpy(destination, operand);
@@ -500,7 +625,7 @@ static int store_operand(Ctx *c, char *destination, size_t size, const char *ope
 }
 
 static int start_for(Ctx *c, const char *rest) {
-    size_t pos = 0, start;
+    size_t pos = 0, start = 0;
     size_t var_length = next_token(rest, &pos, &start);
     const char *var = rest + start;
     if (!valid_identifier(var, var_length)) return fail(c, "for needs a loop variable name.");
@@ -558,16 +683,18 @@ static int start_for(Ctx *c, const char *rest) {
             const char *begin = count > 1 ? values[0] : "0";
             const char *finish = count > 1 ? values[1] : values[0];
             const char *step = count > 2 ? values[2] : "1";
-            char step_ref[48];
-            if (step[0] == '$') {
-                snprintf(step_ref, sizeof(step_ref), "__vk%u_s", id);
-                ok = emit(c, "set %s %s", step_ref, step);
-                snprintf(frame->step, sizeof(frame->step), "$%s", step_ref);
-            } else ok = store_operand(c, frame->step, sizeof(frame->step), step);
+            snprintf(frame->step, sizeof(frame->step), "$__vk%u_s", id);
             if (ok) ok = store_operand(c, frame->counter, sizeof(frame->counter), name);
-            if (ok) ok = emit(c, "set %s %s", name, begin) && emit(c, "set __vk%u_e %s", id, finish) &&
+            if (ok) ok = emit(c, "set __vk%u_s %s", id, step) && emit(c, "set __vk%u_e %s", id, finish) &&
+                emit(c, "set __vk%u_p $__vk%u_s", id, id) && emit(c, "equal __vk%u_p 0", id) &&
+                emit(c, "unless $__vk%u_p __vk%u_v", id, id) && emit(c, "throw \"range step must not be zero.\"") &&
+                emit(c, "label __vk%u_v", id) && emit(c, "set __vk%u_p $__vk%u_s", id, id) &&
+                emit(c, "greater __vk%u_p 0", id) && emit(c, "set %s %s", name, begin) &&
                 emit(c, "label __vk%u_t", id) && emit(c, "set __vk%u_c $%s", id, name) &&
-                emit(c, "%s __vk%u_c $__vk%u_e", step_is_negative(frame->step) ? "greater" : "less", id, id) &&
+                emit(c, "if $__vk%u_p __vk%u_pos", id, id) &&
+                emit(c, "greater __vk%u_c $__vk%u_e", id, id) && emit(c, "jump __vk%u_chk", id) &&
+                emit(c, "label __vk%u_pos", id) && emit(c, "less __vk%u_c $__vk%u_e", id, id) &&
+                emit(c, "label __vk%u_chk", id) &&
                 emit(c, "unless $__vk%u_c __vk%u_x", id, id);
         }
         for (size_t i = 0; i < 3; i++) { free(parts[i]); free(values[i]); }
@@ -586,7 +713,79 @@ static int start_for(Ctx *c, const char *rest) {
     return ok;
 }
 
+static int parallel_assignment(Ctx *c, const char *stmt) {
+    size_t position = 0;
+    if (!ident_start(stmt[position])) return 0;
+    while (ident_char(stmt[position])) position++;
+    while (is_space(stmt[position])) position++;
+    if (stmt[position] != ',') return 0;
+
+    struct Item { char *name; char *temp; };
+    Item *items = NULL;
+    size_t count = 0, capacity = 0;
+    position = 0;
+    int ok = 1;
+    while (ok) {
+        while (is_space(stmt[position])) position++;
+        size_t start = position;
+        if (!ident_start(stmt[position])) { ok = fail(c, "multiple assignment needs variable names."); break; }
+        while (ident_char(stmt[position])) position++;
+        if (count == capacity) {
+            size_t next = capacity ? capacity * 2 : 4;
+            Item *grown = realloc(items, next * sizeof(*items));
+            if (!grown) { ok = fail(c, "out of memory."); break; }
+            items = grown;
+            capacity = next;
+        }
+        items[count].name = dup_text(stmt + start, position - start);
+        items[count].temp = NULL;
+        if (!items[count].name) { ok = fail(c, "out of memory."); break; }
+        count++;
+        while (is_space(stmt[position])) position++;
+        if (stmt[position] == '=') { position++; break; }
+        if (stmt[position] != ',') { ok = fail(c, "multiple assignment needs '='."); break; }
+        position++;
+    }
+
+    size_t value_count = 0, start = position, depth = 0;
+    int quoted = 0;
+    while (ok) {
+        char ch = stmt[position];
+        if (quoted && ch == '\\' && stmt[position + 1]) { position += 2; continue; }
+        if (ch == '"') quoted = !quoted;
+        else if (!quoted && ch == '(') depth++;
+        else if (!quoted && ch == ')' && depth) depth--;
+        if (!ch || (!quoted && !depth && ch == ',')) {
+            if (value_count >= count) { ok = fail(c, "multiple assignment needs the same number of names and values."); break; }
+            char *expression = dup_text(stmt + start, position - start);
+            char *operand = expression ? compile_expr(c, expression) : NULL;
+            if (!expression) ok = fail(c, "out of memory.");
+            else if (!operand) ok = 0;
+            if (ok) {
+                items[value_count].temp = new_temp(c);
+                if (!items[value_count].temp) ok = fail(c, "out of memory.");
+                else ok = emit(c, "set %s %s", items[value_count].temp, operand);
+            }
+            free(expression);
+            free(operand);
+            value_count++;
+            if (!ch) break;
+            start = position + 1;
+        }
+        if (!ch) break;
+        position++;
+    }
+    if (ok && value_count != count) ok = fail(c, "multiple assignment needs the same number of names and values.");
+    for (size_t i = 0; ok && i < count; i++)
+        ok = emit(c, "set %s $%s", items[i].name, items[i].temp);
+    for (size_t i = 0; i < count; i++) { free(items[i].name); free(items[i].temp); }
+    free(items);
+    return ok ? 1 : -1;
+}
+
 static int assignment(Ctx *c, const char *stmt) {
+    int parallel = parallel_assignment(c, stmt);
+    if (parallel) return parallel;
     size_t i = 0;
     if (!ident_start(stmt[0])) return 0;
     while (ident_char(stmt[i])) i++;
@@ -617,10 +816,66 @@ static int assignment(Ctx *c, const char *stmt) {
     return ok ? 1 : -1;
 }
 
+static int start_structured_function(Ctx *c, const char *rest) {
+    size_t position = 0;
+    if (!ident_start(rest[position])) return fail(c, "function needs a name.");
+    while (ident_char(rest[position])) position++;
+    size_t name_length = position;
+    while (is_space(rest[position])) position++;
+    if (rest[position] != '(') {
+        if (!push_frame(c, F_FUNCTION)) return 0;
+        return emit(c, "function %s", rest);
+    }
+
+    size_t capacity = strlen(rest) + 10;
+    char *instruction = malloc(capacity);
+    if (!instruction) return fail(c, "out of memory.");
+    int written = snprintf(instruction, capacity, "function %.*s", (int)name_length, rest);
+    size_t used = (size_t)written;
+    position++;
+    while (is_space(rest[position])) position++;
+    int ok = 1;
+    if (rest[position] != ')') {
+        while (ok) {
+            size_t start = position;
+            if (!ident_start(rest[position])) { ok = fail(c, "function needs parameter names."); break; }
+            while (ident_char(rest[position])) position++;
+            written = snprintf(instruction + used, capacity - used, " %.*s", (int)(position - start), rest + start);
+            used += (size_t)written;
+            while (is_space(rest[position])) position++;
+            if (rest[position] != ',') break;
+            position++;
+            while (is_space(rest[position])) position++;
+            if (rest[position] == ')') { ok = fail(c, "expected a parameter after ','."); break; }
+        }
+    }
+    if (ok && rest[position] != ')') ok = fail(c, "expected ')' after function parameters.");
+    if (ok) {
+        position++;
+        while (is_space(rest[position])) position++;
+        if (rest[position]) ok = fail(c, "unexpected text after function parameters.");
+    }
+    if (ok) ok = push_frame(c, F_FUNCTION) && emit_raw(c, instruction, used);
+    free(instruction);
+    return ok;
+}
+
 static int statement(Ctx *c, char *stmt) {
     if (!*stmt) return 1;
+    size_t statement_length = strlen(stmt);
+    int has_colon = statement_length && stmt[statement_length - 1] == ':';
+    static const char *const block_words[] = {"if", "elif", "else", "while", "for", "try", "catch", "function", "fn", NULL};
     size_t pos = 0, start;
     size_t first_length = next_token(stmt, &pos, &start);
+    if (first_length > 1 && stmt[start + first_length - 1] == ':' && !stmt[pos]) {
+        for (size_t i = 0; block_words[i]; i++) {
+            if (word_equals(stmt + start, first_length - 1, block_words[i])) {
+                stmt[start + --first_length] = '\0';
+                pos = start + first_length;
+                break;
+            }
+        }
+    }
     size_t ntok = count_tokens(stmt);
     char keyword[24];
     size_t kw = first_length < sizeof(keyword) ? first_length : sizeof(keyword) - 1;
@@ -628,7 +883,6 @@ static int statement(Ctx *c, char *stmt) {
     keyword[kw] = '\0';
     if (first_length >= sizeof(keyword)) keyword[0] = '\0';
 
-    static const char *const block_words[] = {"if", "elif", "else", "while", "for", "try", "catch", NULL};
     for (size_t i = 0; block_words[i]; i++) {
         if (!strcmp(keyword, block_words[i])) {
             size_t length = strlen(stmt);
@@ -646,6 +900,15 @@ static int statement(Ctx *c, char *stmt) {
     size_t third_start, third_length = 0;
     if (second_length) third_length = next_token(stmt, &second_pos, &third_start);
     Frame *frame;
+
+    if (has_colon && (!strcmp(keyword, "function") || !strcmp(keyword, "fn")))
+        return start_structured_function(c, rest);
+    if ((!strcmp(keyword, "end_function") || !strcmp(keyword, "end_fn")) &&
+            c->depth && c->frames[c->depth - 1].kind == F_FUNCTION) {
+        if (*rest) return fail(c, "end_function takes no operands.");
+        c->depth--;
+        return emit_raw(c, "end_function", strlen("end_function"));
+    }
 
     if (!strcmp(keyword, "if") && !(ntok == 3 && is_label(c, stmt + third_start, third_length))) {
         if (!*rest) return fail(c, "if needs a condition.");
@@ -708,8 +971,11 @@ static int statement(Ctx *c, char *stmt) {
     if (!strcmp(keyword, "break") || !strcmp(keyword, "continue")) {
         if (*rest) return fail(c, "%s takes no operands.", keyword);
         if (!(frame = loop_frame(c, keyword))) return 0;
-        if (!strcmp(keyword, "break")) return emit(c, "jump __vk%u_x", frame->id);
-        return emit(c, frame->kind == F_FOR ? "jump __vk%u_n" : "jump __vk%u_t", frame->id);
+        const char *branch = "jump";
+        for (Frame *inner = frame + 1; inner < c->frames + c->depth; inner++)
+            if (inner->kind == F_TRY && !inner->in_catch) { branch = "leave"; break; }
+        if (!strcmp(keyword, "break")) return emit(c, "%s __vk%u_x", branch, frame->id);
+        return emit(c, frame->kind == F_FOR ? "%s __vk%u_n" : "%s __vk%u_t", branch, frame->id);
     }
     if (!strcmp(keyword, "try") && ntok == 1) {
         if (!(frame = push_frame(c, F_TRY))) return 0;
@@ -726,16 +992,16 @@ static int statement(Ctx *c, char *stmt) {
     }
     if (!strcmp(keyword, "end_try") && c->depth && c->frames[c->depth - 1].kind == F_TRY) {
         frame = &c->frames[c->depth - 1];
+        if (!frame->in_catch) return fail(c, "try needs a catch.");
         unsigned id = frame->id;
-        int in_catch = frame->in_catch;
         c->depth--;
-        if (!in_catch && !(emit(c, "end_try") && emit(c, "label __vk%u_c", id))) return 0;
         return emit(c, "label __vk%u_e", id);
     }
 
     int assigned = assignment(c, stmt);
     if (assigned) return assigned > 0;
-    if (ntok > 1 && (!strcmp(keyword, "return") || !strcmp(keyword, "out") || !strcmp(keyword, "print"))) {
+    if (ntok > 1 && (!strcmp(keyword, "return") || !strcmp(keyword, "out") || !strcmp(keyword, "print") || !strcmp(keyword, "throw"))) {
+        if (ntok == 2 && *rest != '(') return emit_raw(c, stmt, strlen(stmt));
         char *operand = compile_expr(c, rest);
         if (!operand) return 0;
         int ok = emit(c, "%s %s", keyword, operand);
@@ -743,6 +1009,50 @@ static int statement(Ctx *c, char *stmt) {
         return ok;
     }
     return emit_raw(c, stmt, strlen(stmt));
+}
+
+static int statement_word_is(const char *stmt, const char *word) {
+    size_t pos = 0, start = 0;
+    size_t length = next_token(stmt, &pos, &start);
+    if (length && stmt[start + length - 1] == ':') length--;
+    return word_equals(stmt + start, length, word);
+}
+
+static int closes_frame(const Frame *frame, const char *stmt) {
+    return (frame->kind == F_IF && statement_word_is(stmt, "end_if")) ||
+        (frame->kind == F_WHILE && statement_word_is(stmt, "end_while")) ||
+        (frame->kind == F_FOR && statement_word_is(stmt, "end_for")) ||
+        (frame->kind == F_TRY && statement_word_is(stmt, "end_try")) ||
+        (frame->kind == F_FUNCTION && (statement_word_is(stmt, "end_function") || statement_word_is(stmt, "end_fn")));
+}
+
+static int continues_frame(const Frame *frame, const char *stmt) {
+    return (frame->kind == F_IF && (statement_word_is(stmt, "elif") || statement_word_is(stmt, "else"))) ||
+        (frame->kind == F_TRY && statement_word_is(stmt, "catch"));
+}
+
+static int close_indented_frame(Ctx *c) {
+    const char *closer = c->frames[c->depth - 1].kind == F_IF ? "end_if" :
+        c->frames[c->depth - 1].kind == F_WHILE ? "end_while" :
+        c->frames[c->depth - 1].kind == F_FOR ? "end_for" :
+        c->frames[c->depth - 1].kind == F_TRY ? "end_try" : "end_function";
+    char text[16];
+    snprintf(text, sizeof(text), "%s", closer);
+    return statement(c, text);
+}
+
+static int prepare_indentation(Ctx *c, size_t indentation, const char *stmt) {
+    while (c->depth) {
+        Frame *frame = &c->frames[c->depth - 1];
+        if (frame->indentation_state == INDENT_PENDING) {
+            frame->indentation_state = indentation > frame->indentation ? INDENT_INFERRED : INDENT_EXPLICIT;
+        }
+        if (frame->indentation_state != INDENT_INFERRED || indentation > frame->indentation ||
+                closes_frame(frame, stmt) ||
+                (indentation == frame->indentation && continues_frame(frame, stmt))) break;
+        if (!close_indented_frame(c)) return 0;
+    }
+    return 1;
 }
 
 int vk_blocks_desugar(const char *source, size_t length, char **output, size_t *output_length,
@@ -762,7 +1072,13 @@ int vk_blocks_desugar(const char *source, size_t length, char **output, size_t *
         while (start < length && ok) {
             size_t end = start;
             while (end < length && source[end] != '\n' && source[end] != '\r') end++;
+            size_t indentation = 0, offset = start;
+            while (offset < end && (source[offset] == ' ' || source[offset] == '\t')) {
+                if (source[offset++] == '\t') indentation += 8 - indentation % 8;
+                else indentation++;
+            }
             size_t position = 0;
+            int first_statement = 1;
             while (position < end - start && ok) {
                 char *stmt = next_statement(source + start, end - start, &position);
                 if (!stmt) { ok = fail(&c, "out of memory."); break; }
@@ -772,7 +1088,18 @@ int vk_blocks_desugar(const char *source, size_t length, char **output, size_t *
                         size_t nstart, nlength = next_token(stmt, &tpos, &nstart);
                         if (nlength) ok = add_label(&c, stmt + nstart, nlength);
                     }
-                } else ok = statement(&c, stmt);
+                } else if (*stmt) {
+                    if (first_statement) ok = prepare_indentation(&c, indentation, stmt);
+                    first_statement = 0;
+                    size_t depth = c.depth;
+                    size_t stmt_length = strlen(stmt);
+                    int has_colon = stmt_length && stmt[stmt_length - 1] == ':';
+                    if (ok) ok = statement(&c, stmt);
+                    if (ok && has_colon && c.depth > depth) {
+                        c.frames[c.depth - 1].indentation = indentation;
+                        c.frames[c.depth - 1].indentation_state = INDENT_PENDING;
+                    }
+                }
                 free(stmt);
             }
             while (end < length && (source[end] == '\n' || source[end] == '\r')) {
@@ -782,11 +1109,15 @@ int vk_blocks_desugar(const char *source, size_t length, char **output, size_t *
             c.line++;
         }
     }
+    if (ok && c.line > 1) c.line--;
+    while (ok && c.depth && c.frames[c.depth - 1].indentation_state == INDENT_INFERRED)
+        ok = close_indented_frame(&c);
     if (ok && c.depth) {
         c.line = c.frames[c.depth - 1].line;
         ok = fail(&c, "block opened here is never closed (expected end_%s).",
                 c.frames[c.depth - 1].kind == F_IF ? "if" : c.frames[c.depth - 1].kind == F_WHILE ? "while" :
-                c.frames[c.depth - 1].kind == F_FOR ? "for" : "try");
+                c.frames[c.depth - 1].kind == F_FOR ? "for" :
+                c.frames[c.depth - 1].kind == F_TRY ? "try" : "function");
     }
     for (size_t i = 0; i < c.label_count; i++) free(c.labels[i]);
     free(c.labels);

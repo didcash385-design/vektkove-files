@@ -8,7 +8,6 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include "vkcompat.h"
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -26,6 +25,7 @@ static pthread_mutex_t library_lock = PTHREAD_MUTEX_INITIALIZER;
 static void lock_libraries(void) { (void)pthread_mutex_lock(&library_lock); }
 static void unlock_libraries(void) { (void)pthread_mutex_unlock(&library_lock); }
 #endif
+#include "vkcompat.h"
 
 typedef struct VkNativeLibrary {
     char *path;

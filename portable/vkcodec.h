@@ -68,7 +68,11 @@ static void vkc_put_utf8(vkc_buf *b, uint32_t cp) {
 
 /* ---- Checksums ---- */
 static uint32_t vkc_crc32(const uint8_t *p, size_t n) {
-    static uint32_t table[256]; static int ready = 0;
+#ifdef __cplusplus
+    static thread_local uint32_t table[256]; static thread_local int ready = 0;
+#else
+    static _Thread_local uint32_t table[256]; static _Thread_local int ready = 0;
+#endif
     if (!ready) { for (uint32_t i = 0; i < 256; i++) { uint32_t c = i; for (int k = 0; k < 8; k++) c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1; table[i] = c; } ready = 1; }
     uint32_t crc = 0xFFFFFFFFu;
     for (size_t i = 0; i < n; i++) crc = table[(crc ^ p[i]) & 255] ^ (crc >> 8);

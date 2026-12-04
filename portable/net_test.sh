@@ -34,6 +34,29 @@ if [ "$(cat "$WORK/client.out")" != "portable loopback" ]; then
     exit 1
 fi
 printf 'server/local TCP loopback test passed\n'
+TASK_PORT=$((PORT + 2))
+printf 'server_script\nnet_listen "127.0.0.1" %s\nnet_receive incoming\nnet_send $incoming\nnet_close\n' "$TASK_PORT" > "$WORK/task-server.vk"
+printf 'local_script\nfunction exchange\nnet_connect "127.0.0.1" %s\nnet_send "task loopback"\nnet_receive reply\nnet_close\nreturn $reply\nend_function\ntask_start task exchange\ntask_wait reply $task\nout $reply\n' "$TASK_PORT" > "$WORK/task-client.vk"
+"$PORTABLE" run "$WORK/task-server.vk" > "$WORK/task-server.out" 2> "$WORK/task-server.err" &
+SERVER_PID=$!
+CONNECTED=0
+for attempt in $(seq 1 100); do
+    if "$PORTABLE" run "$WORK/task-client.vk" > "$WORK/task-client.out" 2> "$WORK/task-client.err"; then
+        CONNECTED=1
+        break
+    fi
+done
+if [ "$CONNECTED" -ne 1 ]; then
+    cat "$WORK/task-client.err" >&2
+    exit 1
+fi
+wait "$SERVER_PID"
+SERVER_PID=""
+if [ "$(cat "$WORK/task-client.out")" != "task loopback" ]; then
+    printf 'unexpected task network response: %s\n' "$(cat "$WORK/task-client.out")" >&2
+    exit 1
+fi
+printf 'task TCP loopback test passed\n'
 MULTI_PORT=$((PORT + 1))
 printf 'server_script\nnet_peer_count before\nout $before\nnet_listen_multi "127.0.0.1" %s 2\nnet_peer_count connected\nout $connected\nnet_receive_from sender message\nnet_send_to $sender $message\nnet_receive_from sender2 message2\nnet_send_to $sender2 $message2\nnet_broadcast "ready"\nnet_close\nnet_peer_count closed\nout $closed\n' "$MULTI_PORT" > "$WORK/multi-server.vk"
 printf 'local_script\nnet_connect "127.0.0.1" %s\nnet_send "player one"\nnet_receive reply\nnet_receive ready\nout $reply\nout $ready\nnet_close\n' "$MULTI_PORT" > "$WORK/client-one.vk"

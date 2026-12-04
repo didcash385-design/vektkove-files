@@ -1,6 +1,6 @@
-# Vektkove 2.1.1 Manual
+# Vektkove 2.2.0 Manual
 
-Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter is written in Objective-C and does not require JavaScript, Node.js, an account, or an internet connection.
+Vektkove is a custom programming language and native macOS editor. Source files use `.vk`; compiled programs use `.vkb`. The native interpreter uses Objective-C and shared C++ components and does not require JavaScript, Node.js, an account, or an internet connection.
 
 ## Contents
 
@@ -35,9 +35,9 @@ Use the explorer's **Open Folder** control to choose a project root. Expand fold
 
 ## Language Basics
 
-Each instruction occupies one line. Blank lines are ignored. A `#` starts a comment outside a quoted string; it may follow an instruction. Instruction names are case-insensitive. Variable and label names are case-sensitive.
+Instructions can be separated by newlines or semicolons. Blank lines are ignored. A `#` starts a comment outside a quoted string; it may follow an instruction. Instruction names are case-insensitive. Variable and label names are case-sensitive.
 
-Double quotes delimit text. Strings use JSON escapes, including `\n`, `\t`, `\\`, and `\"`. Put spaces inside quotes when they belong to an operand. Bare operands that are not variables or finite numbers are treated as text. A variable read uses `$name`; a command that changes a variable takes `name` without `$`.
+Double quotes delimit text. Strings use JSON escapes, including `\n`, `\t`, `\\`, and `\"`; NUL characters are not supported. Put spaces inside quotes when they belong to an operand. Bare operands that are not variables or finite numbers are treated as text. A variable read uses `$name`; a command that changes a variable takes `name` without `$`.
 
 `text name value` creates or replaces a variable with the text form of a value. `set name value` creates or replaces it while preserving its type. Other variable-changing instructions require an existing variable. Text and numeric values are distinct; a text value that looks like a number remains text.
 
@@ -52,6 +52,30 @@ halt
 ```
 
 Numbers are finite double-precision values. Numeric booleans use `1` for true and `0` for false. In a branch, zero, empty text, empty lists, and empty maps are false; nonzero numbers, nonempty text, and nonempty collections are true. Numeric comparisons require numbers. Equality and inequality compare values directly.
+
+### Structured Syntax (2.2 Development)
+
+The development build also supports assignments and explicit blocks:
+
+```text
+total = 0
+for i in range(1, 4):
+    total += i
+if total > 5:
+    out $total
+else:
+    out "small"
+```
+
+For a header ending in `:`, indent its body and dedent to close it. Explicit `end_if`, `end_while`, `end_for`, and `end_try` markers remain available, including for blocks without indentation. `elif`, `else`, and `catch` align with their opening header. Loops support `break` and `continue`, including from inside a `try` block. Expressions support arithmetic, comparisons, `and`, `or`, `not`, parentheses, and variable names; chained comparisons evaluate each operand once and stop at the first false comparison. `and` and `or` short-circuit and return numeric booleans. Multiple assignments such as `a, b = b, a` evaluate all values before assigning the names. A single unparenthesized operand to `out`, `print`, or `return` keeps its original meaning: use `$name` for a variable, or parentheses to evaluate a single-token expression.
+
+Named functions can use an indented `function multiply(left, right):` header, or the existing explicit `function multiply left right` / `end_function` form. They can be called within expressions, for example `answer = multiply(2, 3)`. Arguments are evaluated left to right, and calls can be nested. Write `out (multiply(2, 3))` when printing a call, since a single unparenthesized `out` operand retains its legacy meaning.
+
+This syntax is under development and does not provide Python-compatible functions or Python async syntax. Range steps can be expressions; a zero step raises an error. `throw value` raises an error that can be handled by an enclosing `try`, including one in a caller.
+
+`time_now name` stores the current Unix time in seconds, including fractional seconds. `date_now name` stores the current UTC date and time as `YYYY-MM-DDTHH:MM:SSZ`. Both read the system wall clock each time they run.
+
+`file_read name path` reads a UTF-8 text file into a variable; `file_write path text` replaces a file and `file_append path text` appends to it, creating it if needed. Paths are relative to the process working directory. Reads reject NUL bytes, invalid UTF-8, and files over 64 MiB. File errors can be handled by an enclosing `try`. Writes are not atomic and can leave a partially written file if an error occurs.
 
 Labels are destinations, not variables. Define a label with `label name`; branch with `jump name`, `if value name`, or `unless value name`. Labels may be declared before or after their use. A jump to a missing label is an error. Loops are allowed but are subject to the execution limit.
 
@@ -69,7 +93,48 @@ call product multiply 6 7
 out $product
 ```
 
-`return` requires one value and must appear inside a function. Definitions are skipped during ordinary execution and may appear before or after their call sites. Calls must match a defined function's argument count. Function definitions cannot nest or begin/end inside a `scope`.
+`return` requires one value and must appear inside a function. Definitions are skipped during ordinary execution and may appear before or after their call sites. Calls must match the target function's argument count. Function definitions may nest inside another function, but must begin and end outside a `scope` or `try`.
+
+The C++ runtime also supports closures with explicit captures:
+
+```text
+function increment
+add count 1
+return $count
+end_function
+
+function make_counter start
+set count $start
+closure result increment count
+return $result
+end_function
+
+call counter make_counter 10
+call value $counter
+out $value
+```
+
+`closure result function capture...` creates a callable value and captures the named existing variables by reference. Nested function definitions create callable values at the point execution reaches the definition and capture the enclosing function's current variables by reference. Captures remain alive after their creator returns, and closures capturing the same variable share updates. Parameters shadow captures with the same name. Copy or pass a closure using `set` or normal arguments, and invoke it with `call result $variable arguments...` or in an expression such as `value = $counter()`. Captured changes inside a `scope` are rolled back when that scope exits. Closures cannot be saved or stored in lists or maps; the Objective-C runtime does not support them.
+
+### Isolated Concurrent Tasks
+
+The C++ runtime can run independent functions concurrently:
+
+```text
+function square value
+multiply value $value
+return $value
+end_function
+
+task_start first square 7
+task_start second square 9
+task_wait a $first
+task_wait b $second
+out $a
+out $b
+```
+
+`task_start result function argument...` starts a function on a worker thread. Use `task_start result $closure argument...` to start a closure. Numbers, text, lists, maps, closure graphs, and task handles are copied into the worker; captured cells and aliases are preserved within the copied graph, but mutations remain isolated. Copying a task handle waits for that source task and transfers a result/error snapshot; its output remains with the original handle. A returned closure or task handle is copied back on the first wait; repeated waits return the same copied value. `task_wait result $task` waits and stores the result. Workers have isolated variables and AI configuration and support nested functions and tasks, collections, codecs, AI, terminal commands, citations, files, networking, native calls, output, and ordinary computation. Workers inherit their parent's script role and own their network connections. When running with the SDL UI emulator enabled, workers can create and interact with their own UI windows; SDL window and event operations are dispatched through the parent thread. Worker UI state and variable bindings remain isolated from the parent and other tasks. Worker output is appended once when the task is first waited on; output from unawaited tasks is appended in start order when their parent finishes. File writes and native library calls can run concurrently, so programs and native libraries must coordinate access to shared external resources. `ui_note` and `ui_sound` can queue audio for playback by the parent SDL thread. There is no artificial task-count or worker-instruction limit; the operating system may refuse thread creation. Errors from `task_wait` can be caught with `try`. Execution waits for outstanding tasks before returning, and an unawaited task failure fails the program. Tasks cannot be saved or placed in lists or maps. The Objective-C runtime does not support tasks.
 
 ### Recoverable Errors
 
@@ -86,7 +151,7 @@ out $error
 label done
 ```
 
-Handlers must begin and end in the same function and scope. Errors from other instructions, or failures in a different function or nested scope, remain fatal and stop execution.
+Handlers must begin and end in the same function and scope. Control flow cannot jump into a different sibling scope or try block, even when both are nested at the same depth. Collection, file, save/load, numeric-operation type and result errors (including `clamp`), `format` errors, explicit `throw` errors, and invalid operands to `call`, `return`, `out`, and `throw` can unwind nested scopes and function calls to reach an enclosing handler. Errors from other instructions may remain fatal.
 
 ### Source Modules
 
@@ -97,6 +162,7 @@ import "modules/strings.vk"
 ```
 
 Paths are resolved from the file containing the import, not from the shell's working directory. Imports can be nested; each resolved file is included only once, even when multiple modules import it. Missing files, malformed imports, and import cycles report the importing file and line. The built-in `import ui` remains separate and must still precede UI instructions.
+Save a source file before using relative imports; unsaved editor buffers support structured syntax but have no import base directory.
 
 ### Native Libraries
 
@@ -157,6 +223,9 @@ The spellings in the first column are the canonical instructions. Other listed n
 | `function` | name parameter... | Define a reusable function with local variables. | `fn` |
 | `end_function` | none | End a function definition. | `end_fn` |
 | `call` | result function argument... | Call a function and store its returned value. | `invoke` |
+| `closure` | result function capture... | Capture variables by reference in a callable value (C++ only). | |
+| `task_start` | result function argument... | Start an isolated concurrent task (C++ only). | |
+| `task_wait` | result $task | Wait for a task and store its result (C++ only). | |
 | `return` | value | Return a value from the active function. | None |
 | `native_call` | result alias function argument... | Call the named function through an imported native library's JSON ABI. | `vk_native_call`, `do_native_call`, `op_native_call` |
 | `track` | name value | Set a named game statistic. | `track_set`, `game_track`, and prefix variants |
@@ -586,11 +655,11 @@ From this folder, run a source file, compile source, run bytecode, or list accep
 ./vk keywords
 ```
 
-`vk run` prints program output to standard output and reports errors to standard error. Add `--emulate` to display the supported portable UI in an SDL3-enabled build. The `.vkb` format begins with the `VK01` signature. Run `./vk keywords | wc -l` to count spellings for the current build.
+`vk run` prints program output to standard output and reports errors to standard error. Add `--emulate` to display the supported portable UI in an SDL3-enabled build. The `.vkb` format begins with the `VK01` signature; operand text must be valid UTF-8 without NUL bytes. Run `./vk keywords | wc -l` to count spellings for the current build.
 
 `vk package source.vk|program.vkb output.zip` creates a ZIP containing compiled bytecode, the current host's CLI runtime, and a launcher script. Extract the archive and run `run.sh` on macOS/Linux or `run.bat` on Windows. The package is host-specific and includes no UI renderer, external native libraries, or application installer. Source imports are expanded when packaging; native-library imports keep their resolved paths and still require those libraries to be installed at those paths.
 
-The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator. Its Windows SDL3 bundles render UI controls and live 2D/3D game scenes with physics, collisions, and frame callbacks. Linux SDL3 emulator bundles are not included or validated in 2.1.1.
+The `vkport` portable runner is a separate implementation of the compiler and runtime. It supports the documented functions, collections, and Python-subset translator. Its SDL3 runners render UI controls and live 2D/3D game scenes with physics, collisions, and frame callbacks. Linux x64 and aarch64 SDL3 builds and emulator tests run in CI; Linux runners require SDL3 and system graphics libraries.
 
 ### Encrypted Bytecode
 
@@ -630,6 +699,6 @@ VKLINK/2 uses Argon2id and authenticated XChaCha20-Poly1305 secret streams; it i
 
 ## Platforms and Building
 
-The Objective-C native editor, launcher, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. An Electron editor for Windows is in development and has not been released. Its compile and run actions use the portable Windows runner, which implements fewer instructions than the native engine. Windows SDL3 bundles support live 2D/3D scenes; Linux emulator support is not validated.
+The Objective-C native editor, launcher, and complete language engine are macOS-only. The app bundle is built for Intel and Apple Silicon; tests run on the host architecture. An Electron editor for Windows is in development and has not been released. Its compile and run actions use the portable Windows runner, which implements fewer instructions than the native engine. Windows and Linux SDL3 runners support live 2D/3D scenes; Linux x64 and aarch64 builds and emulator tests run in CI.
 
 Install Apple Command Line Tools, then run `make` to build the native apps and command-line programs. Run `make test` for the interpreter, native UI and launcher self-tests, command-line checks, and chat tests. The portable differential and fuzz checks are available with `make portable-test`. Cross-build the Linux and Windows runners with Zig using `ZIG=/path/to/zig portable/build-portable.sh`; outputs go to `dist/`.

@@ -1,16 +1,18 @@
 Read the [complete Vektkove manual](MANUAL.md) for editor, language, UI Maker, command-line, and VKLINK instructions. The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, switch between All, 2D, and 3D command tabs, sort command spellings A-Z or group them by category, and page through all results.
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
-# Vektkove 2.1.2
+# Vektkove 2.2.0
 
 Vektkove is a custom programming language with a native Mac editor and a Windows Electron desktop editor. `.vk` source is compiled to Vektkove's `VK01` bytecode and executed by its interpreter. Optional AI commands use `curl` and a separately provided local or hosted model; ordinary programs do not require an AI service.
 
+The portable C++ core and SDL3 runner are version 2.2.0, independently versioned from the Objective-C macOS editor and Electron desktop apps. The C++ runtime supports nested functions, closures, concurrent tasks, and worker-owned UI windows when SDL3 emulation is enabled; see the 2.2.0 manual and [portable/EMULATOR.md](portable/EMULATOR.md).
+
 ## Versioned Files
 
-The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux provide the portable command-line runner. A Windows Electron editor is in development; it has not been released. Windows SDL3 emulator bundles support live 2D and 3D scenes; Linux emulator support is not validated.
+The repository's `platforms/<os>/<architecture>/<version>/` folders contain separate Windows, Linux, and macOS downloads for published versions. Each download folder includes its version's manual. Older releases also provide `with-manual` archives; the original Windows ZIPs remain available for WinGet. Full source bundles are under `source/<version>/`; the repository root contains the current source. Windows and Linux provide the portable command-line runner. A Windows Electron editor is in development; it has not been released. Windows and Linux SDL3 emulator runners support live 2D and 3D scenes; Linux x64 and aarch64 builds and emulator tests run in CI.
 
 Download a 2.1.1 archive for your operating system and CPU from the [2.1.1 release](https://github.com/didcash385-design/vektkove-files/releases/tag/v2.1.1). Extract the macOS archive to open `Vektkove.app` and `VektkoveLauncher.app`. Choose x64 for Intel Macs or arm64 for Apple Silicon.
 
-**2.1.2** adds desktop apps for Windows (x64/AMD64, ARM64) and Linux (x64, arm64): an Electron editor, launcher, UI Maker (with the 2D Game starter) and 3D scene builder. It also fixes the macOS editor not finding `VektkoveLauncher.app`. Packages: `vektkove-2.1.2-macos-*.tar.gz`, `vektkove-2.1.2-windows-*-electron.zip` (use `amd64` or `x64` for 64-bit Intel/AMD PCs), `vektkove-2.1.2-linux-*-electron.tar.gz`, and SDL3 emulator runners `vektkove-emulator-2.1.2-*`. The emulator now applies `ui_color` to controls and plays `ui_note` tones and WAV `ui_sound` files. The desktop apps bundle the 2.1.1 command-line runner version string; the `vk` command-line packages are unchanged from 2.1.1. Run `Set-VektkoveDefault.ps1` (Windows) or `set-vektkove-default.sh` (Linux) to make `.vk` files run in the launcher. Still missing outside macOS: instrument samples (notes are plain tones), sound formats other than WAV, and OBJ materials/textures.
+The 2.1.2 desktop apps are a separate project line and are not part of the 2.2.0 C++ core release. The Windows and Linux Electron editors remain incomplete previews with a narrower runner than the macOS native app. Run `Set-VektkoveDefault.ps1` (Windows) or `set-vektkove-default.sh` (Linux) to make `.vk` files run in the launcher.
 
 For Ubuntu and other Linux distributions, choose the x64 archive for Intel/AMD or arm64 for AArch64 systems, extract it, and run:
 
@@ -31,6 +33,39 @@ Select **Test Code** to open `VektkoveLauncher.app` (a copy is bundled inside `V
 The editor and launcher follow the Mac's light or dark appearance. Use **A-** and **A+**, or the View menu, to adjust code and output text size. Select the **Manual** tab to search command names, filter by Code, Logic, Math, Text, or UI, sort commands A-Z or group them by category, and page through the results.
 
 To rebuild, install Apple Command Line Tools and run `make` in this folder. Run `make test` for the interpreter, native UI, and command-line checks. The build contains both x86_64 and arm64 macOS slices. Tests run on the host architecture.
+
+## Two macOS editions (source builds)
+
+The current source can also build two separate, unpublished macOS apps:
+
+- **Ovektkove.app** is the Objective-C native editor, UI Maker and 3D editor.
+  It includes its own OvektkoveLauncher. Its language implementation also uses
+  shared C++ components.
+- **Vektkove.app** is the C++/SDL program runner, not an editor. Open it and
+  choose a `.vk` source or `.vkb` bytecode file; it displays program windows
+  using SDL and shows output or errors when the program ends. It does not
+  provide an interactive terminal or open encrypted `.vebr` files through the
+  picker. Its UI support is the subset described in
+  [portable/EMULATOR.md](portable/EMULATOR.md), not native-editor parity.
+
+With an SDL3 development installation for the target Mac architecture, build
+and test both without overwriting the existing apps:
+
+```sh
+make macos-editions-test SDL3_PREFIX=/path/to/SDL3
+```
+
+The apps are written to `build/macos-editions/`. The native edition is built
+for Intel and Apple Silicon; the C++ edition targets the build host by default
+and requires a matching SDL3 library. Set `MACOS_SDL_ARCH=arm64` or
+`MACOS_SDL_ARCH=x86_64` when using a matching cross-architecture SDL3
+installation. The C++ edition defaults to macOS 13 or later; set
+`MACOS_SDL_MIN_VERSION` only when the SDL3 library supports that deployment
+target. Set `EDITIONS_DIR` to a different directory to keep builds for
+different architectures side by side. The C++ edition has been tested on
+Intel/macOS 13 and cross-compiled for Apple Silicon; the Apple Silicon build
+has not been run. These builds do not register themselves as the default `.vk`
+handler and are not signed or notarized for distribution.
 
 ## Write And Run
 
@@ -117,10 +152,10 @@ Use `vk formats` to list the supported codecs. `vk encode base64 input.txt outpu
 | Platform | What is provided | Status |
 | --- | --- | --- |
 | macOS Intel (x86_64) and Apple Silicon (arm64) | Editor, launcher, UI Maker, manual, `vk` command line | Universal binaries. Tested on an Intel Mac; the arm64 slice builds but was not run. |
-| Linux x64 and aarch64 | `vk` command-line compiler and runner | SDL3 emulator bundles are not included in 2.1.1; Linux emulator builds are not validated. |
+| Linux x64 and aarch64 | `vk` command-line compiler and runner; SDL3 emulator runner | Linux SDL3 emulator builds and tests run in CI; the runner requires SDL3 and platform graphics libraries. |
 | Windows x64 and ARM64 | `vk.exe` command-line compiler and runner; SDL3 emulator bundles | The emulator supports 2D and 3D live scenes; see [portable/EMULATOR.md](portable/EMULATOR.md). |
 
-The Linux and Windows programs are built from `portable/vkport.cpp`, a separate C++17 implementation of the compiler and runner. Windows SDL3 bundles support game-frame callbacks, physics, collisions, 3D primitives and OBJ meshes, camera and light setup, and voxel editing. They do not include the graphical editor or UI Maker. The Linux SDL3 emulator is not included or validated for this release. See [portable/EMULATOR.md](portable/EMULATOR.md) for build dependencies and remaining limitations. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, `vk transpile-python program.py`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
+The Linux and Windows CLI is in `portable/vkport.cpp`, with its C++17 bytecode interpreter in `portable/vkruntime.cpp`. It and the macOS engine share the bytecode compiler in `portable/vkcompiler.cpp` and control-flow preparation, function targets, and branching in `portable/vkcore.cpp`; the rest of their execution engines are still separate. Windows and Linux SDL3 runners support game-frame callbacks, physics, collisions, 3D primitives and OBJ meshes, camera and light setup, and voxel editing. They do not include the graphical editor or UI Maker. Linux builds require SDL3 and system graphics libraries. See [portable/EMULATOR.md](portable/EMULATOR.md) for build dependencies and remaining limitations. Use `vk --help`, `vk run program.vk`, `vk compile program.vk out.vkb`, `vk transpile-python program.py`, or `vk keyword-count`. Windows installation and terminal usage are described in [portable/WINDOWS.md](portable/WINDOWS.md).
 
 ## VKLINK Chat
 

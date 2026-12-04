@@ -71,6 +71,9 @@ jobs:
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Install build dependencies
         run: |
           sudo apt-get update
@@ -96,6 +99,9 @@ jobs:
           SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./"$out"/vk run examples/hello.vk
           printf '%s\n' 'import ui' 'window "T" 200 100' 'ui_color "#FF0000"' 'ui_button "Go" 10 10 80 30 "hi"' 'ui_note piano 60 0.2' 'halt' > /tmp/colored.vk
           ./"$out"/vk check /tmp/colored.vk
+          sh portable/blocks_test.sh "$GITHUB_WORKSPACE/$out/vk"
+          node portable/clock_test.mjs "$GITHUB_WORKSPACE/$out/vk"
+          node portable/file_test.mjs "$GITHUB_WORKSPACE/$out/vk"
       - name: Package
         run: |
           cd dist/emulator/${{ matrix.target }}

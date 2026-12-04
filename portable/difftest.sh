@@ -1,10 +1,11 @@
 #!/bin/bash
 # Differential test: the macOS engine (./vk) and the portable runner must agree on
 # compiled bytecode, program output, and success/failure for every case.
-# Usage: portable/difftest.sh /path/to/vkport
+# Usage: portable/difftest.sh /path/to/vkport [path/to/vk]
 set -u
 cd "$(dirname "$0")/.." || exit 1
 PORT="${1:?usage: difftest.sh /path/to/vkport}"
+MAC="${2:-./vk}"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 pass=0; fail=0; n=0
@@ -12,14 +13,14 @@ pass=0; fail=0; n=0
 check() {
   n=$((n + 1))
   printf '%b' "$1" > "$WORK/p.vk"
-  ./vk compile "$WORK/p.vk" "$WORK/mac.vkb" 2> "$WORK/mac.cerr"; mac_c=$?
+  "$MAC" compile "$WORK/p.vk" "$WORK/mac.vkb" 2> "$WORK/mac.cerr"; mac_c=$?
   "$PORT" compile "$WORK/p.vk" "$WORK/port.vkb" 2> "$WORK/port.cerr"; port_c=$?
   if [ "$mac_c" != "$port_c" ]; then echo "FAIL #$n compile status differs ($mac_c vs $port_c): $1"; fail=$((fail + 1)); return; fi
   if [ "${2:-}" = success ] && [ "$mac_c" != 0 ]; then echo "FAIL #$n expected compilation to succeed"; fail=$((fail + 1)); return; fi
   if [ "$mac_c" = 0 ]; then
     if ! cmp -s "$WORK/mac.vkb" "$WORK/port.vkb"; then echo "FAIL #$n bytecode differs: $1"; fail=$((fail + 1)); return; fi
     if [ "${2:-}" = compile-only ]; then pass=$((pass + 1)); return; fi
-    ./vk run "$WORK/mac.vkb" > "$WORK/mac.out" 2> "$WORK/mac.err"; mac_r=$?
+    "$MAC" run "$WORK/mac.vkb" > "$WORK/mac.out" 2> "$WORK/mac.err"; mac_r=$?
     "$PORT" run "$WORK/mac.vkb" > "$WORK/port.out" 2> "$WORK/port.err"; port_r=$?
     if [ "$mac_r" != "$port_r" ]; then echo "FAIL #$n run status differs ($mac_r vs $port_r): $1"; fail=$((fail + 1)); return; fi
     if [ "${2:-}" = success ] && [ "$mac_r" != 0 ]; then echo "FAIL #$n expected execution to succeed: $(head -1 "$WORK/mac.err")"; fail=$((fail + 1)); return; fi
@@ -47,6 +48,20 @@ check 'set n 1\nmodulo n 0'
 check 'set n -1\nsqrt n'
 check 'set n 0\nlog n'
 check 'set n 2\nasin n'
+check 'step = -2\nfor i in range(5, 0, step):\nout $i\nend_for' success
+check 'try:\nfor i in range(0, 3, 0):\nout $i\nend_for\ncatch problem:\nout $problem\nend_try' success
+check 'throw "uncaught"'
+check 'function fails\nthrow "nested"\nend_function\ntry:\ncall result fails\ncatch error:\nout $error\nend_try' success
+check 'set original 1\nfunction fails\nscope\nlist items\nlist_get result $items 0\nend_scope\nend_function\ntry:\n    scope\n    set original 2\n    call result fails\n    end_scope\ncatch error:\n    out $original' success
+check 'a, b = 1, 2\na, b = b, a\nout $a\nout $b' success
+check 'function twice value\nreturn (value * 2)\nend_function\nanswer = twice(twice(3))\nout $answer' success
+check 'function twice(value):\n    return (value * 2)\nout (twice(3))' success
+check 'out (2 < 1 < 4)\nout (1 < 2 < 3)' success
+check 'try:\n    out (1 / 0)\ncatch error:\n    out $error' success
+check 'out (0 and (1 / 0))\nout (1 or (1 / 0))' success
+check 'for i in range(0, 3):\ntry:\nif i == 1:\nbreak\nend_if\ncatch error:\nout "unexpected"\nend_try\nout $i\nend_for\nout $i' success
+check 'total = 0\nfor i in range(1, 4):\n    if i > 1:\n        total += i\nout $total' success
+check 'time_now instant\ndate_now utc\nout $instant\nout $utc' compile-only
 check 'set n 10\npower n 400'
 check 'set n 5\nnegate n\nout $n\nabs n\nout $n'
 check 'set n 2.5\nround n\nout $n\nset m -2.5\nround m\nout $m'
@@ -56,6 +71,9 @@ check 'set n 5\nmin n 2\nout $n\nset m 5\nmax m 8\nout $m'
 check 'set n 12\nclamp n 0 10\nout $n\nset n -4\nclamp n 0 10\nout $n' success
 check 'set n 5\nclamp n 10 0'
 check 'set n 5\nclamp n 0 "bad"'
+check 'function bad_clamp\nscope\nset n 5\nclamp n 10 0\nend_scope\nend_function\ntry:\n    call result bad_clamp\ncatch problem:\n    out $problem' success
+check 'try:\n    format result "{missing}"\ncatch problem:\n    out $problem' success
+check 'try:\n    set result $missing\ncatch problem:\n    out $problem' success
 check 'set n 0\nsin n\nout $n\nset c 0\ncos c\nout $c\nset t 1\ntan t\nout $t'
 check 'set n 1\nexp n\nout $n\nset l 100\nlog10 l\nout $l\nset a 1\natan a\nout $a'
 # --- comparisons and logic ---
@@ -102,7 +120,7 @@ check 'return 1'
 check 'function duplicate value value\nreturn $value\nend_function'
 check 'call result absent 1'
 check 'function one value\nreturn $value\nend_function\ncall result one 1 2'
-check 'function outer\nfunction inner\nreturn 1\nend_function\nend_function'
+# Nested functions are C++-runtime-only and are covered by blocks_test.sh.
 check 'function open\nscope\nset local 1\nend_function\nend_scope'
 check 'import ui\nwindow "Scoped callback" 100 100\nui_button "Button" 0 0 10 10 ""\nui_id "button"\nui_onclick "button" clicked\nscope\nlabel clicked\nend_scope'
 check 'concat message'

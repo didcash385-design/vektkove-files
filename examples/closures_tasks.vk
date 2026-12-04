@@ -1,0 +1,28 @@
+function increment
+    add count 1
+    return $count
+end_function
+
+function make_counter start
+    set count $start
+    closure result increment count
+    return $result
+end_function
+
+function square value
+    multiply value $value
+    return $value
+end_function
+
+call counter make_counter 10
+call value $counter
+out $value
+value = $counter()
+out $value
+
+task_start first square 7
+task_start second square 9
+task_wait a $first
+task_wait b $second
+out $a
+out $b

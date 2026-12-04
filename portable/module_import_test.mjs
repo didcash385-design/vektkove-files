@@ -19,6 +19,10 @@ writeFileSync(path.join(moduleDir, "child.vk"), [
 writeFileSync(path.join(moduleDir, "nested.vk"), 'out "nested"\n');
 writeFileSync(path.join(temp, "bad.vk"), 'import "lib/invalid.vk"\n');
 writeFileSync(path.join(moduleDir, "invalid.vk"), "not_a_command\n");
+writeFileSync(path.join(temp, "blocks.vk"), 'import "lib/blocks.vk"\nout (triple(3))\nout "root"\n');
+writeFileSync(path.join(moduleDir, "blocks.vk"), 'function triple(value):\n    return (value * 3)\nif 1:\n    out "block"\nout "after"\n');
+writeFileSync(path.join(temp, "bad-blocks.vk"), 'import "lib/bad-blocks.vk"\n');
+writeFileSync(path.join(moduleDir, "bad-blocks.vk"), 'if 1:\n    out "block"\n    not_a_command\n');
 writeFileSync(path.join(temp, "cycle-a.vk"), 'import "cycle-b.vk"\n');
 writeFileSync(path.join(temp, "cycle-b.vk"), 'import "cycle-a.vk"\n');
 
@@ -31,6 +35,14 @@ try {
     const bad = spawnSync(executable, ["check", path.join(temp, "bad.vk")], { encoding: "utf8" });
     assert.notEqual(bad.status, 0, `${executable} accepted invalid imported source`);
     assert.match(bad.stderr, /invalid\.vk:1: Unknown command/);
+
+    const blocks = spawnSync(executable, ["run", path.join(temp, "blocks.vk")], { encoding: "utf8" });
+    assert.equal(blocks.status, 0, `${executable}: ${blocks.stderr}`);
+    assert.equal(blocks.stdout, "block\nafter\n9\nroot\n");
+
+    const badBlocks = spawnSync(executable, ["check", path.join(temp, "bad-blocks.vk")], { encoding: "utf8" });
+    assert.notEqual(badBlocks.status, 0, `${executable} accepted invalid imported block`);
+    assert.match(badBlocks.stderr, /bad-blocks\.vk:3: Unknown command/);
 
     const cycle = spawnSync(executable, ["check", path.join(temp, "cycle-a.vk")], { encoding: "utf8" });
     assert.notEqual(cycle.status, 0, `${executable} accepted an import cycle`);

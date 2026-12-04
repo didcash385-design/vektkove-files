@@ -35,9 +35,13 @@ typedef struct {
     char *value;
     char *binding;
     char *callback;
+    char *message;
     float x, y, width, height;
     float velocity_x, velocity_y;
     float mass, restitution;
+    float turn_period, turn_angle;
+    uint64_t turn_started_ns;
+    void *turn_texture;
     unsigned char red, green, blue;
 } VkEmulatorWidget;
 
@@ -49,6 +53,12 @@ typedef struct {
 } VkEmulatorKeyMove;
 
 typedef struct {
+    char *key;
+    char *message;
+    float frequency, duration;
+} VkEmulatorKeyAction;
+
+typedef struct {
     char *title;
     int width, height;
     VkEmulatorWidget *widgets;
@@ -56,11 +66,14 @@ typedef struct {
     size_t focused_widget;
     float gravity_x, gravity_y;
     int frames_enabled;
+    int animated_widgets;
     uint64_t last_frame_ns;
     unsigned char *previous_contacts;
     size_t previous_contact_size, previous_widget_count;
     VkEmulatorKeyMove *key_moves;
     size_t key_move_count, key_move_capacity;
+    VkEmulatorKeyAction *key_actions;
+    size_t key_action_count, key_action_capacity;
     void *objects_3d;
     size_t object_3d_count, object_3d_capacity, last_3d_object;
     void *lights_3d;
@@ -80,6 +93,8 @@ typedef struct {
 
 typedef struct {
     const char *button_id;
+    size_t button_index_plus_one;
+    const char *shortcut_message;
     int closed;
     int frame_tick;
     double delta_time;
@@ -96,9 +111,13 @@ typedef struct {
 } VkEmulatorCollision;
 
 void vk_emulator_init(VkEmulator *emulator);
+void vk_emulator_host_start(void);
+void vk_emulator_host_pump(int timeout_ms);
+void vk_emulator_host_stop(void);
 /* Queue audio for playback once the emulator window opens. */
-void vk_emulator_queue_tone(float frequency, float seconds);
-void vk_emulator_queue_sound(const char *wav_path);
+int vk_emulator_queue_tone(float frequency, float seconds);
+int vk_emulator_queue_sound(const char *wav_path);
+void vk_emulator_flush_audio(void);
 int vk_emulator_available(void);
 void vk_emulator_destroy(VkEmulator *emulator);
 int vk_emulator_set_window(VkEmulator *emulator, const char *title, int width, int height);
@@ -107,6 +126,13 @@ int vk_emulator_add_widget(VkEmulator *emulator, VkEmulatorKind kind, const char
 int vk_emulator_set_last_id(VkEmulator *emulator, const char *id);
 int vk_emulator_bind(VkEmulator *emulator, const char *id, const char *variable);
 int vk_emulator_set_callback(VkEmulator *emulator, const char *id, const char *label);
+int vk_emulator_set_last_button_message(VkEmulator *emulator, const char *message);
+int vk_emulator_set_last_auto_turn(VkEmulator *emulator, float seconds);
+char *vk_emulator_button_message(const VkEmulator *emulator, size_t index);
+int vk_emulator_show_message(VkEmulator *emulator, const char *message,
+        char *error, size_t error_size);
+int vk_emulator_set_key_shortcut(VkEmulator *emulator, const char *key, const char *message);
+int vk_emulator_set_key_note(VkEmulator *emulator, const char *key, int note, float duration);
 int vk_emulator_set_value(VkEmulator *emulator, const char *id, const char *value);
 int vk_emulator_set_2d_physics(VkEmulator *emulator, const char *id,
         float mass, float restitution);

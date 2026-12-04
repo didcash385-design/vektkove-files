@@ -2,9 +2,25 @@
 
 #include <SDL3/SDL.h>
 
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include "vkcompat.h"
+
+static int click_rotated_button(void *) {
+    SDL_Delay(300);
+    SDL_Event event = {0};
+    event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    event.button.button = SDL_BUTTON_LEFT;
+    event.button.x = 120;
+    event.button.y = 90;
+    int ok = SDL_PushEvent(&event);
+    SDL_Delay(200);
+    event = (SDL_Event){0};
+    event.type = SDL_EVENT_QUIT;
+    return SDL_PushEvent(&event) && ok ? 0 : 1;
+}
 
 int main(void) {
     if (!SDL_Init(SDL_INIT_VIDEO)) {
@@ -55,6 +71,7 @@ int main(void) {
         return 1;
     }
 
+    vk_emulator_host_start();
     VkEmulatorEvent result = {0};
     char error[512] = {0};
     int ok = vk_emulator_wait(&emulator, &result, error, sizeof(error));
@@ -65,6 +82,7 @@ int main(void) {
     if (!passed) {
         fprintf(stderr, "Emulator input/click test failed: %s\n", error);
         vk_emulator_destroy(&emulator);
+        vk_emulator_host_stop();
         return 1;
     }
     char oversized[4098];
@@ -89,6 +107,42 @@ int main(void) {
         if (oversized_ok || strcmp(error, "UI input exceeds the 4096-byte limit.")) passed = 0;
     }
     if (!passed) fprintf(stderr, "Emulator event/input validation test failed: %s\n", error);
+
+    if (passed &&
+            (!vk_emulator_set_key_shortcut(&emulator, "F1", "Help") ||
+             !vk_emulator_set_key_note(&emulator, ";", 76, 0.4f))) {
+        fprintf(stderr, "Could not register keyboard actions.\n");
+        passed = 0;
+    }
+    if (passed) {
+        event = (SDL_Event){0};
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.key = SDLK_F1;
+        if (!SDL_PushEvent(&event) ||
+                !vk_emulator_wait(&emulator, &result, error, sizeof(error)) ||
+                strcmp(result.key, "f1") || !result.shortcut_message ||
+                strcmp(result.shortcut_message, "Help")) {
+            fprintf(stderr, "Keyboard shortcut test failed: %s\n", error);
+            passed = 0;
+        }
+    }
+    if (passed) {
+        event = (SDL_Event){0};
+        event.type = SDL_EVENT_KEY_DOWN;
+        event.key.key = SDLK_SEMICOLON;
+        if (!SDL_PushEvent(&event) ||
+                !vk_emulator_wait(&emulator, &result, error, sizeof(error)) ||
+                strcmp(result.key, ";") || result.shortcut_message ||
+                !(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO)) {
+            fprintf(stderr, "Keyboard note test failed: %s\n", error);
+            passed = 0;
+        }
+    }
+    if (passed && (!vk_emulator_set_key_note(&emulator, "f1", 60, 0.4f) ||
+            emulator.key_action_count != 2 || emulator.key_actions[0].message)) {
+        fprintf(stderr, "Keyboard action replacement test failed.\n");
+        passed = 0;
+    }
 
     if (passed &&
             (!vk_emulator_add_widget(&emulator, VK_EMULATOR_SCENE2D, "",
@@ -182,7 +236,82 @@ int main(void) {
             passed = 0;
         }
     }
+    if (passed &&
+            (!vk_emulator_add_widget(&emulator, VK_EMULATOR_INPUT, "City",
+                    125, 8, 100, 25, NULL) ||
+             !vk_emulator_set_last_id(&emulator, "city") ||
+             !vk_emulator_set_value(&emulator, "city", "Paris") ||
+             !vk_emulator_add_widget(&emulator, VK_EMULATOR_BUTTON, "Greet",
+                    125, 90, 100, 25, NULL) ||
+             !vk_emulator_set_last_button_message(&emulator, "Hello {input} ({Name}), {City}!"))) {
+        fprintf(stderr, "Could not set up ordinary button test.\n");
+        passed = 0;
+    }
+    if (passed) {
+        event = (SDL_Event){0};
+        event.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+        event.button.button = SDL_BUTTON_LEFT;
+        event.button.x = 130;
+        event.button.y = 95;
+        if (!SDL_PushEvent(&event) ||
+                !vk_emulator_wait(&emulator, &result, error, sizeof(error)) ||
+                result.button_id || result.button_index_plus_one != emulator.widget_count) {
+            fprintf(stderr, "Button without an ID was not clicked: %s\n", error);
+            passed = 0;
+        } else {
+            char *text = vk_emulator_button_message(&emulator, result.button_index_plus_one - 1);
+            if (!text || strcmp(text, "Hello Ada (Ada), Paris!")) {
+                fprintf(stderr, "Button input substitutions failed: %s\n", text ? text : "(null)");
+                passed = 0;
+            }
+            free(text);
+            if (!vk_emulator_set_last_button_message(&emulator, "")) passed = 0;
+            text = vk_emulator_button_message(&emulator, result.button_index_plus_one - 1);
+            if (!text || strcmp(text, "Button clicked")) passed = 0;
+            free(text);
+        }
+    }
     if (!passed) fprintf(stderr, "Emulator physics/input integration test failed.\n");
     vk_emulator_destroy(&emulator);
+    if (passed) {
+        VkEmulator rotating;
+        vk_emulator_init(&rotating);
+        if (!vk_emulator_set_window(&rotating, "rotating-control", 200, 150) ||
+                !vk_emulator_add_widget(&rotating, VK_EMULATOR_BUTTON, "Turn",
+                        50, 60, 100, 20, NULL) ||
+                !vk_emulator_set_last_id(&rotating, "turn") ||
+                !vk_emulator_set_last_auto_turn(&rotating, 2)) {
+            fprintf(stderr, "Could not set up rotating control.\n");
+            passed = 0;
+        } else {
+            rotating.widgets[0].width = INFINITY;
+            if (vk_emulator_set_last_auto_turn(&rotating, 2)) passed = 0;
+            rotating.widgets[0].width = (float)INT_MAX;
+            if (vk_emulator_set_last_auto_turn(&rotating, 2)) passed = 0;
+            rotating.widgets[0].width = 100;
+            if (vk_emulator_set_last_auto_turn(&rotating, NAN) ||
+                    vk_emulator_set_last_auto_turn(&rotating, 0.09f) ||
+                    vk_emulator_set_last_auto_turn(&rotating, 3601)) passed = 0;
+            if (!passed) fprintf(stderr, "Invalid rotation dimensions or duration accepted.\n");
+            SDL_Thread *clicker = SDL_CreateThread(click_rotated_button, "rotating-click", NULL);
+            if (!clicker) {
+                fprintf(stderr, "Could not start rotating control test: %s\n", SDL_GetError());
+                passed = 0;
+            } else {
+                int clicked = vk_emulator_wait(&rotating, &result, error, sizeof(error));
+                int thread_status = 0;
+                SDL_WaitThread(clicker, &thread_status);
+                if (!clicked || thread_status || !result.button_id ||
+                        strcmp(result.button_id, "turn") || result.frame_tick ||
+                        !rotating.widgets[0].turn_texture || rotating.widgets[0].turn_angle < 30 ||
+                        rotating.widgets[0].turn_angle > 80) {
+                    fprintf(stderr, "Rotating control rendering or hit test failed: %s\n", error);
+                    passed = 0;
+                }
+            }
+        }
+        vk_emulator_destroy(&rotating);
+    }
+    vk_emulator_host_stop();
     return passed ? 0 : 1;
 }
